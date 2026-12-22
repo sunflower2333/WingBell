@@ -64,11 +64,15 @@ func post(ctx context.Context, endpoint string, headers map[string]string, body 
 }
 func code(ctx context.Context, endpoint string, h map[string]string, body any, want string) Result {
 	x, r := post(ctx, endpoint, h, body)
+	return vendorResult(x, r, "code", want)
+}
+
+func vendorResult(x object, r Result, field, want string) Result {
 	if r == Accepted {
-		if x["code"] == nil {
+		if x[field] == nil {
 			return Uncertain
 		}
-		if fmt.Sprint(x["code"]) != want {
+		if fmt.Sprint(x[field]) != want {
 			return Rejected
 		}
 	}
@@ -97,6 +101,10 @@ func fcm(path string) (Provider, error) {
 	cfg.TokenURL = "https://oauth2.googleapis.com/token"
 	src := cfg.TokenSource(context.WithValue(context.Background(), oauth2.HTTPClient, client))
 	endpoint := "https://fcm.googleapis.com/v1/projects/" + url.PathEscape(sa.Project) + "/messages:send"
+	return firebaseSender(src, endpoint), nil
+}
+
+func firebaseSender(src oauth2.TokenSource, endpoint string) Provider {
 	return func(ctx context.Context, t string, n Notice) Result {
 		access, e := src.Token()
 		if e != nil {
@@ -115,7 +123,7 @@ func fcm(path string) (Provider, error) {
 			return Uncertain
 		}
 		return r
-	}, nil
+	}
 }
 
 func xiaomi(secret, channel string) Provider {
@@ -181,7 +189,8 @@ func vivo(appID int64, key, secret string) Provider {
 		}
 		body := object{"appId": appID, "regId": t, "notifyType": 4, "title": shorten(n.Title, 20), "content": shorten(n.Body, 50), "skipType": 1, "classification": 0,
 			"timeToLive": min(n.TTL, 86400), "requestId": number(n.ID) + "-" + hash(t)[:12]}
-		state := code(ctx, base+"/message/send", map[string]string{"authToken": token}, body, "0")
+		out, result := post(ctx, base+"/message/send", map[string]string{"authToken": token}, body)
+		state := vendorResult(out, result, "result", "0")
 		if state == Rejected {
 			auth.value = ""
 		}
