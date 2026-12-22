@@ -5,12 +5,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: app-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   mobile:
     name: ${{ matrix.platform }}
+    concurrency:
+      group: app-${{ matrix.platform }}-${{ github.ref }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
