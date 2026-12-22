@@ -1,34 +1,232 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wingbell/main.dart';
 import 'package:wingbell/inbox.dart';
 import 'package:wingbell/live.dart';
 import 'package:wingbell/push.dart';
 
+class _Api extends Api {
+  _Api() : super(Uri.https('unit.invalid'));
+  Json? sent;
+
+  @override
+  Future<dynamic> call(String method, String path, [Json? body]) async {
+    if (method != 'POST' || path != '/v1/reply') throw StateError(path);
+    sent = body;
+    return null;
+  }
+}
+
+class _Inbox extends Inbox {
+  _Inbox() : super('device', _Api(), File('unused'));
+  Json? cache;
+
+  @override
+  Future<void> writeCache(String encoded) async {
+    cache = jsonDecode(encoded);
+  }
+}
+
+class _AdminInbox extends _Inbox {
+  var requests = 0;
+  @override
+  Future<Json> serverUpdate({bool check = false, String? install}) async {
+    if (check) {
+      return {'state': 'available', 'current': 'v0.1.0', 'latest': 'v0.2.0'};
+    }
+    if (install != null) {
+      expect(install, 'v0.2.0');
+      requests++;
+      return {'state': 'downloading', 'current': 'v0.1.0', 'latest': 'v0.2.0'};
+    }
+    return {'state': 'idle', 'current': 'v0.2.0'};
+  }
+
+  @override
+  bool get admin => true;
+  final keys = <Json>[];
+  @override
+  Future<dynamic> manageKeys(
+    String method, {
+    String? name,
+    String? keyId,
+    bool codes = false,
+  }) async {
+    if (method == 'GET') return List<Json>.of(keys);
+    if (method == 'POST') {
+      keys.add({
+        'name': name,
+        'id': '1234567890abcdef',
+        'created': 1234567890,
+        'expires': now + 600,
+        'legacy': false,
+      });
+      return {
+        if (codes) 'code': 'ordinary-code' else 'key': 'once-only-secret',
+      };
+    }
+    if (method == 'DELETE') keys.removeWhere((k) => k['id'] == keyId);
+  }
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'Unpair and restart preserve history without device credentials',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final dir = await Directory.systemTemp.createTemp('wingbell-history');
+      addTearDown(() => dir.delete(recursive: true));
+      final box = await Inbox.fromSession({
+        'id': '0123456789abcdef',
+        'token': 'test-device-token',
+        'url': 'https://unit.invalid',
+        'admin': true,
+      }, directory: dir);
+      addTearDown(box.dispose);
+      expect(box.admin, isTrue);
+      box.items.add({'id': 1, 'expires': now - 10, 'body': 'saved'});
+      await box.unlink(localOnly: true);
+      final session = jsonDecode((await storage.read(key: 'session'))!) as Json;
+      expect(session.containsKey('token'), isFalse);
+      expect(session.containsKey('admin'), isFalse);
+      final old = await Inbox.fromSession(session, directory: dir);
+      addTearDown(old.dispose);
+      expect(old.connectedDevice, isFalse);
+      expect(old.admin, isFalse);
+      expect(old.items.single['body'], 'saved');
+      await old.removeLocal({1});
+      expect(old.items, isEmpty);
+    },
+  );
+  testWidgets('Only admin devices can open MCP key controls', (tester) async {
+    final ordinary = _Inbox();
+    final admin = _AdminInbox();
+    addTearDown(ordinary.dispose);
+    addTearDown(admin.dispose);
+    Future<void> showDrawer(Inbox b) async {
+      await tester.pumpWidget(
+        MaterialApp(key: ObjectKey(b), home: Mail(box: b)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('切换会话'));
+      await tester.pumpAndSettle();
+      expect(find.text('用户管理'), findsNothing);
+      await tester.tap(find.text('设备设置').last);
+      await tester.pumpAndSettle();
+    }
+
+    await showDrawer(ordinary);
+    expect(find.text('后端更新'), findsNothing);
+    await expectLater(ordinary.serverUpdate(), throwsA(isA<ApiError>()));
+    expect(find.text('用户管理'), findsNothing);
+    await expectLater(ordinary.manageKeys('GET'), throwsA(isA<ApiError>()));
+    await showDrawer(admin);
+    await tester.tap(find.text('后端更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('更新到 v0.2.0'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('更新完成，服务已重新连接。'), findsOneWidget);
+    expect(admin.requests, 1);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('用户管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创建密钥'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Laptop');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    expect(find.text('once-only-secret'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('once-only-secret'), findsNothing);
+    expect(find.text('Laptop'), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认撤销'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无可用密钥'), findsOneWidget);
+    await tester.tap(find.text('一次性配对码'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创建配对码'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Phone');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创建'));
+    await tester.pumpAndSettle();
+    expect(find.text('ordinary-code'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('Phone'), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认撤销'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无可用配对码'), findsOneWidget);
+  });
+
   testWidgets(
     'Tapping a question opens a focused composer with a visible send action',
     (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: QuestionPage(
-            box: null,
-            message: {'title': '构建演示', 'body': '要运行哪些测试？'},
-          ),
-        ),
-      );
+      final box = _Inbox();
+      addTearDown(box.dispose);
+      final question = <String, dynamic>{
+        'id': 1,
+        'title': 'Title',
+        'body': 'Continue?',
+        'channel': 'QA',
+        'display': 'question',
+        'created': now,
+        'expires': now + 1200,
+        'read': true,
+        'choices': ['Yes', 'No'],
+      };
+      box.items.add(question);
+      await tester.pumpWidget(MaterialApp(home: Mail(box: box)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue?'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('切换会话'), findsOneWidget);
+      expect(find.byType(ReplyBar), findsOneWidget);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 1250);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byTooltip('发送回复').hitTestable(), findsOneWidget);
+      tester.view.resetViewInsets();
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextField>(find.byType(TextField)).autofocus,
         isTrue,
       );
-      await tester.tap(find.text('发送回复'));
+      expect(
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, Icons.send_rounded),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text('Yes'));
       await tester.pumpAndSettle();
-      expect(find.text('请先输入回复内容'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Yes',
+      );
       await tester.enterText(find.byType(TextField), '测试通知');
-      await tester.tap(find.text('发送回复'));
+      await tester.tap(find.byTooltip('发送回复'));
       await tester.pumpAndSettle();
-      expect(find.text('已收到演示回复，未上传'), findsOneWidget);
+      expect(find.text('已回复'), findsOneWidget);
+      expect(find.byType(ReplyBar), findsNothing);
+      expect((box.api as _Api).sent, {'id': 1, 'text': '测试通知'});
+      expect(box.cache!['items'].single['answered'], isTrue);
     },
   );
 
@@ -49,38 +247,50 @@ void main() {
   testWidgets('Switch sessions, search, delete and undo inside a session', (
     tester,
   ) async {
-    final box = Inbox.preview();
+    final box = _Inbox();
+    for (var i = 0; i < 7; i++) {
+      box.items.add({
+        'id': 7 - i,
+        'created': now - 60 * i,
+        'expires': now + 3600,
+        'channel': i.isEven ? 'Session A' : 'Session B',
+        'title': 'Message $i',
+        'body': 'Body',
+        'priority': 'normal',
+        'read': true,
+      });
+    }
     addTearDown(box.dispose);
-    await tester.pumpWidget(MaterialApp(home: Mail(box: box, unlink: () {})));
+    await tester.pumpWidget(MaterialApp(home: Mail(box: box)));
     await tester.pumpAndSettle();
-    expect(find.text('APK 构建'), findsOneWidget);
-    expect(find.text('复核数据中'), findsNothing);
+    expect(find.text('Session A'), findsOneWidget);
+    expect(find.text('Message 1'), findsNothing);
     await tester.tap(find.byTooltip('切换会话'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('FA 进度'));
+    await tester.tap(find.text('Session B'));
     await tester.pumpAndSettle();
-    expect(find.text('复核数据中'), findsOneWidget);
-    expect(find.text('测试包已生成'), findsNothing);
+    expect(find.text('Message 1'), findsOneWidget);
+    expect(find.text('Message 0'), findsNothing);
     await tester.tap(find.byTooltip('搜索消息'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '数据中');
+    await tester.enterText(find.byType(TextField), 'age 1');
     await tester.pumpAndSettle();
-    expect(find.text('已收到新数据'), findsNothing);
+    expect(find.text('Message 3'), findsNothing);
     expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
-    await tester.longPress(find.text('复核数据中'));
+    await tester.longPress(find.text('Message 1'));
     await tester.pumpAndSettle();
     expect(find.text('已选 1 条'), findsOneWidget);
     await tester.tap(find.byTooltip('删除所选消息'));
     await tester.pumpAndSettle();
-    expect(find.text('复核数据中'), findsNothing);
+    expect(find.text('Message 1'), findsNothing);
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
-    expect(find.text('复核数据中'), findsOneWidget);
+    expect(find.text('Message 1'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭搜索'));
     await tester.pumpAndSettle();
-    await tester.longPress(find.text('复核数据中'));
+    await tester.longPress(find.text('Message 1'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('已收到新数据'));
+    await tester.tap(find.text('Message 3'));
     await tester.pumpAndSettle();
     expect(find.text('已选 2 条'), findsOneWidget);
     await tester.tap(find.text('全选'));
@@ -89,19 +299,77 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
-    await tester.longPress(find.text('复核数据中'));
+    await tester.longPress(find.text('Message 1'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('全选'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('删除所选消息'));
     await tester.pumpAndSettle();
-    expect(find.text('复核数据中'), findsNothing);
+    expect(find.text('Message 1'), findsNothing);
     expect(box.items.length, 4);
-    expect(box.items.every((m) => m['channel'] == 'APK 构建'), isTrue);
+    expect(box.items.every((m) => m['channel'] == 'Session A'), isTrue);
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(box.items.length, 7);
-    expect(find.text('复核数据中'), findsOneWidget);
+    expect(find.text('Message 1'), findsOneWidget);
+  });
+
+  testWidgets('Long press a session to cancel, remove, switch and undo', (
+    tester,
+  ) async {
+    final box = _Inbox();
+    addTearDown(box.dispose);
+    for (var id = 3; id > 0; id--) {
+      box.items.add({
+        'id': id,
+        'created': now + id,
+        'expires': now + 3600,
+        'channel': id == 1 ? 'Other' : 'Current',
+        'title': 'Row $id',
+        'body': 'Body',
+        'priority': 'normal',
+        'read': true,
+      });
+    }
+    await tester.pumpWidget(MaterialApp(home: Mail(box: box)));
+    await tester.pumpAndSettle();
+    Future<void> openDrawer() async {
+      await tester.tap(find.byTooltip('切换会话'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> confirm(String name, String action) async {
+      await tester.longPress(
+        find.descendant(of: find.byType(Drawer), matching: find.text(name)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('「$name」'), findsOneWidget);
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+
+    await openDrawer();
+    await confirm('Current', '取消');
+    expect(box.items, hasLength(3));
+    await confirm('Current', '删除会话');
+    expect(box.items.single['channel'], 'Other');
+    expect(box.cache!['items'], hasLength(1));
+    expect(find.text('Row 1'), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(find.text('Row 3'), findsOneWidget);
+    expect(box.items, hasLength(3));
+    await openDrawer();
+    await confirm('Other', '删除会话');
+    expect(find.text('Row 3'), findsOneWidget);
+    expect(box.items, hasLength(2));
+    await openDrawer();
+    await confirm('Current', '删除会话');
+    expect(box.items, isEmpty);
+    expect(box.cache!['items'], isEmpty);
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(box.items, hasLength(2));
   });
 
   test('Live updates replace one task without leaking private content', () {
@@ -174,11 +442,84 @@ void main() {
     expect(LiveBridge.payload('device', {'id': 1}, false, 100), isNull);
   });
 
-  testWidgets('A new installation offers both pairing methods', (tester) async {
+  testWidgets('Start on inbox and pair from settings with a single form', (
+    tester,
+  ) async {
     await tester.pumpWidget(const WingBell());
-    expect(find.text('WingBell'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('收件箱'), findsOneWidget);
+    expect(find.text('扫描配对二维码'), findsNothing);
+    await tester.tap(find.text('设备设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('用户管理'), findsNothing);
+    await tester.tap(find.text('配对设备'));
+    await tester.pumpAndSettle();
+    expect(find.text('配对码'), findsOneWidget);
     expect(find.text('扫描配对二维码'), findsOneWidget);
-    expect(find.text('一次性配对码'), findsOneWidget);
+    expect(find.byType(TextField), findsNWidgets(2));
+    expect(find.text('管理员登录'), findsNothing);
+  });
+
+  testWidgets(
+    'Offline archive opens questions read-only and allows local search',
+    (tester) async {
+      final box = _Inbox()..paired = false;
+      addTearDown(box.dispose);
+      box.items.add({
+        'id': 9,
+        'created': now - 500,
+        'expires': now - 1,
+        'display': 'question',
+        'channel': 'Archive',
+        'title': 'Old question',
+        'body': 'Details',
+        'read': false,
+        'priority': 'normal',
+      });
+      await tester.pumpWidget(MaterialApp(home: Mail(box: box)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Old question'));
+      await tester.pumpAndSettle();
+      expect(find.text('Old question'), findsOneWidget);
+      expect(find.byType(ReplyBar), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('搜索消息'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Old');
+      await tester.pumpAndSettle();
+      expect(find.text('Old question'), findsOneWidget);
+      expect(box.cache!['pending'], isEmpty);
+      expect((box.api as _Api).sent, isNull);
+    },
+  );
+
+  testWidgets('Use Android system accents in light and dark themes', (
+    tester,
+  ) async {
+    const colors = SystemPalette([
+      0xff814420,
+      0xffffbb9b,
+      0xffffddcc,
+      0xff653012,
+      0xff675048,
+      0xffe5bfb0,
+      0xffffddcf,
+      0xff4f3830,
+      0xff506536,
+      0xffb4ce95,
+      0xffd0eab0,
+      0xff394e21,
+    ]);
+    await tester.pumpWidget(const WingBell(palette: colors));
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.themeMode, ThemeMode.system);
+    expect(app.theme!.colorScheme.primary, const Color(0xff814420));
+    expect(app.darkTheme!.colorScheme.primary, const Color(0xffffbb9b));
+    expect(
+      app.darkTheme!.colorScheme.secondaryContainer,
+      const Color(0xff4f3830),
+    );
   });
   test('Reject non-HTTPS origins, user info, paths and queries', () {
     expect(serverUri('https://push.example.com/').host, 'push.example.com');

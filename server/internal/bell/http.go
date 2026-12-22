@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -14,30 +13,34 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sunflower2333/WingBell/server/internal/update"
 	"golang.org/x/time/rate"
 )
 
 type Bell struct {
-	db        *sql.DB
-	agents    map[string]string
-	limits    map[string]*rate.Limiter
-	providers map[string]Provider
-	pairing   *rate.Limiter
-	mu        sync.Mutex
-	sockets   map[chan struct{}]string
+	Updates     *update.Manager
+	db          *sql.DB
+	adminDigest string
+	PublicURL   string
+	keysMu      sync.RWMutex
+	keys        map[string]*apiKey
+	providers   map[string]Provider
+	pairing     *rate.Limiter
+	mu          sync.Mutex
+	sockets     map[chan struct{}]string
 }
 
 func New(db *sql.DB, agents map[string]string, providers map[string]Provider) (*Bell, error) {
-	b := &Bell{db: db, agents: map[string]string{}, limits: map[string]*rate.Limiter{}, pairing: rate.NewLimiter(2, 12), providers: providers, sockets: map[chan struct{}]string{}}
-	if len(agents) == 0 {
-		return nil, errors.New("configure WINGBELL_API_KEY or WINGBELL_AGENTS")
+	return NewWithAdmin(db, agents, providers, "")
+}
+
+func NewWithAdmin(db *sql.DB, agents map[string]string, providers map[string]Provider, adminToken string) (*Bell, error) {
+	b := &Bell{db: db, keys: make(map[string]*apiKey), pairing: rate.NewLimiter(2, 12), providers: providers, sockets: map[chan struct{}]string{}}
+	if err := b.loadKeys(agents); err != nil {
+		return nil, err
 	}
-	for name, key := range agents {
-		if name == "" || len(name) > 64 || len(key) < 32 || strings.ContainsAny(key, " \t\r\n") || b.agents[hash(key)] != "" {
-			return nil, errors.New("use distinct agent keys of at least 32 characters")
-		}
-		b.agents[hash(key)] = name
-		b.limits[name] = rate.NewLimiter(2, 20)
+	if err := b.configureAdmin(adminToken); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -125,17 +128,24 @@ func (b *Bell) device(f authenticated) http.HandlerFunc {
 	}
 }
 func (b *Bell) agent(f authenticated) http.HandlerFunc {
+	return b.authorized(func(w http.ResponseWriter, r *http.Request, k *apiKey) { f(w, r, k.owner) })
+}
+
+func (b *Bell) authorized(f func(http.ResponseWriter, *http.Request, *apiKey)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := b.agents[hash(bearer(r))]
-		if name == "" {
+		digest := hash(bearer(r))
+		b.keysMu.RLock()
+		key := b.keys[digest]
+		b.keysMu.RUnlock()
+		if key == nil {
 			fail(w, 401, "agent authorization required")
 			return
 		}
-		if !b.limits[name].Allow() {
+		if !key.limit.Allow() {
 			fail(w, 429, "rate limited")
 			return
 		}
-		f(w, r, name)
+		f(w, r, key)
 	}
 }
 
@@ -154,6 +164,16 @@ type registration struct {
 
 func (b *Bell) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if b.Updates != nil {
+		mux.HandleFunc("GET /v1/admin/update", b.admin(b.Updates.ServeHTTP))
+		mux.HandleFunc("POST /v1/admin/update", b.admin(b.Updates.ServeHTTP))
+	}
+	mux.HandleFunc("GET /v1/admin/codes", b.admin(b.listCodes))
+	mux.HandleFunc("POST /v1/admin/codes", b.admin(b.createCode))
+	mux.HandleFunc("DELETE /v1/admin/codes/{id}", b.admin(b.revokeCode))
+	mux.HandleFunc("GET /v1/admin/keys", b.admin(b.listKeys))
+	mux.HandleFunc("POST /v1/admin/keys", b.admin(b.createKey))
+	mux.HandleFunc("DELETE /v1/admin/keys/{id}", b.admin(b.revokeKey))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("POST /v1/pair", func(w http.ResponseWriter, r *http.Request) {
 		if !b.pairing.Allow() {
@@ -201,7 +221,7 @@ func (b *Bell) Handler() http.Handler {
 				available = append(available, p.name)
 			}
 		}
-		reply(w, 200, map[string]any{"routes": available})
+		reply(w, 200, map[string]any{"routes": available, "admin": b.isAdmin(id)})
 	}))
 	mux.HandleFunc("GET /v1/messages", b.device(func(w http.ResponseWriter, r *http.Request, id string) {
 		raw := r.URL.Query().Get("after")
@@ -296,11 +316,7 @@ func (b *Bell) Handler() http.Handler {
 		}
 		reply(w, 200, v)
 	}))
-	servers := map[string]http.Handler{}
-	for _, name := range b.agents {
-		servers[name] = b.mcpHandler(name)
-	}
-	mux.HandleFunc("/mcp", b.agent(func(w http.ResponseWriter, r *http.Request, name string) { servers[name].ServeHTTP(w, r) }))
+	mux.HandleFunc("/mcp", b.authorized(func(w http.ResponseWriter, r *http.Request, key *apiKey) { key.handler.ServeHTTP(w, r) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -320,7 +336,7 @@ type target struct {
 }
 
 func (b *Bell) mcpHandler(agent string) http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "wingbell", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "wingbell", Version: strings.TrimPrefix(update.Version, "v")}, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "send_message", Description: "Queue one notification for the owner's device(s). Never send credentials. A receipt means queued, not delivered."}, func(ctx context.Context, req *mcp.CallToolRequest, in Send) (*mcp.CallToolResult, Receipt, error) {
 		v, e := b.send(agent, in)
 		return nil, v, e

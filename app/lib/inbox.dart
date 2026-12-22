@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'live.dart';
@@ -64,9 +65,18 @@ int get now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
 class Inbox extends ChangeNotifier {
   final String id;
-  final Api api;
-  final File? file;
-  bool get demo => file == null;
+  late Api api;
+  late final File file;
+  bool paired = true;
+  bool get connectedDevice => paired && !revoked && !closed;
+  final archives = <Json>[];
+  Json get archive => {'id': id, 'url': api.base.origin};
+  Inbox.empty() : id = '', paired = false {
+    push = PushBridge(sync, configure);
+  }
+  bool _admin = false;
+  bool get admin => _admin && connectedDevice;
+
   late final PushBridge push;
   final List<Json> items = [];
   final _pending = <int, String>{};
@@ -88,63 +98,35 @@ class Inbox extends ChangeNotifier {
     push = PushBridge(sync, configure);
   }
 
-  factory Inbox.preview() {
-    final box = Inbox('preview', Api(Uri.https('preview.invalid')), null);
-    final ts = now;
-    void add(
-      String session,
-      int minutes,
-      String title,
-      String body, {
-      bool read = false,
-      String? display,
-      int? progress,
-    }) {
-      box.items.add({
-        'id': 20 - box.items.length,
-        'created': ts - 60 * minutes,
-        'expires': ts + 3600,
-        'channel': session,
-        'title': title,
-        'body': body,
-        'read': read,
-        'priority': 'normal',
-        if (display != null) 'display': display,
-        if (progress != null) 'progress': progress,
-      });
-    }
-
-    add('APK 构建', 1, '测试包已生成', 'Android 安装包已准备好，下一步可以在手机上验证通知。');
-    add('FA 进度', 4, '复核数据中', '正在检查今天的变动记录。', display: 'live', progress: 68);
-    add('APK 构建', 8, '自动测试已通过', '消息同步、通知权限和快捷回复测试完成。', read: true);
-    add('APK 构建', 27, '开始构建', '正在准备 Android 依赖与签名配置。', read: true);
-    add('FA 进度', 73, '已收到新数据', '正在整理数据，稍后开始复核。', read: true);
-    add('FA 进度', 1480, '昨日汇总', '检查完成，所有记录均已归档。', read: true);
-    add('APK 构建', 1550, '构建计划', '先运行自动测试，再生成测试包。', read: true);
-    return box;
-  }
-
   static Future<Inbox?> restore() async {
     final data = await storage.read(key: 'session');
     if (data == null) return null;
-    final s = jsonDecode(data);
+    return fromSession(jsonDecode(data));
+  }
+
+  static Future<Inbox> fromSession(Json s, {Directory? directory}) async {
     final id = s['id'] as String;
     if (!RegExp(r'^[a-f0-9]{16}$').hasMatch(id)) throw const FormatException();
-    final dir = await getApplicationSupportDirectory();
+    final dir = directory ?? await getApplicationSupportDirectory();
     final box = Inbox(
       id,
-      Api(serverUri(s['url']), s['token']),
+      Api(serverUri(s['url']), s['token'] ?? ''),
       File('${dir.path}/$id.json'),
     );
-    final cacheFile = box.file!;
+    box.paired = s['token'] != null;
+    box._admin = box.paired && s['admin'] == true;
+    box.archives.addAll((s['archives'] as List? ?? []).cast<Json>());
+    final cacheFile = box.file;
     if (await cacheFile.exists()) {
       try {
         final cache = jsonDecode(await cacheFile.readAsString());
         box.private = cache['private'] != false;
         box.cursor = cache['cursor'];
         box.items.addAll((cache['items'] as List).cast<Json>());
-        for (final row in (cache['pending'] as Map).entries) {
-          box._pending[int.parse(row.key)] = row.value;
+        if (box.paired) {
+          for (final row in (cache['pending'] as Map).entries) {
+            box._pending[int.parse(row.key)] = row.value;
+          }
         }
       } on Object {
         box.items.clear();
@@ -156,7 +138,12 @@ class Inbox extends ChangeNotifier {
     return box;
   }
 
-  static Future<Inbox> pair(String url, String code, String name) async {
+  static Future<Inbox> pair(
+    String url,
+    String code,
+    String name,
+    Inbox previous,
+  ) async {
     final api = Api(serverUri(url));
     try {
       if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(code.trim())) {
@@ -171,41 +158,86 @@ class Inbox extends ChangeNotifier {
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(s['token'])) {
         throw const FormatException();
       }
-      await storage.write(
-        key: 'session',
-        value: jsonEncode({
-          'url': api.base.origin,
-          'id': s['id'],
-          'token': s['token'],
-        }),
-      );
-      return (await restore())!;
+      final session = <String, dynamic>{
+        'url': api.base.origin,
+        'id': s['id'],
+        'token': s['token'],
+        'admin': s['admin'] == true,
+        'archives': [
+          if (previous.id.isNotEmpty && previous.items.isNotEmpty)
+            previous.archive,
+          ...previous.archives,
+        ],
+      };
+      final next = await fromSession(session);
+      await storage.write(key: 'session', value: jsonEncode(session));
+      return next;
     } finally {
       api.close();
     }
   }
 
+  Future<Json> serverUpdate({bool check = false, String? install}) async {
+    final path = Uri(
+      path: '/v1/admin/update',
+      queryParameters:
+          install != null
+              ? {'version': install}
+              : check
+              ? {'check': '1'}
+              : null,
+    );
+    return await _adminCall(install == null ? 'GET' : 'POST', path.toString())
+        as Json;
+  }
+
+  Future<dynamic> manageKeys(
+    String method, {
+    String? name,
+    String? keyId,
+    bool codes = false,
+  }) async {
+    if (!admin) throw ApiError(403);
+    final root = codes ? '/v1/admin/codes' : '/v1/admin/keys';
+    final path = keyId == null ? root : '$root/${Uri.encodeComponent(keyId)}';
+    return _adminCall(method, path, name == null ? null : {'name': name});
+  }
+
+  Future<dynamic> _adminCall(String method, String path, [Json? body]) async {
+    if (!admin) throw ApiError(403);
+    try {
+      return await api.call(method, path, body);
+    } on ApiError catch (e) {
+      if (e.status == 403 || e.status == 401) {
+        _admin = false;
+        _checkError(e);
+      }
+      rethrow;
+    }
+  }
+
   void _prune() {
-    items.removeWhere((m) => m['expires'] <= now);
+    if (paired) items.removeWhere((m) => m['expires'] <= now);
     if (items.length > 300) items.removeRange(300, items.length);
   }
 
   Future<void> _save() {
-    final file = this.file;
-    if (closed || file == null) return Future.value();
+    if (closed || id.isEmpty) return Future.value();
     final encoded = jsonEncode({
       'items': items,
       'cursor': cursor,
       'private': private,
       'pending': _pending.map((k, v) => MapEntry('$k', v)),
     });
-    final task = _writing.then((_) async {
-      final temp = File('${file.path}.tmp');
-      await temp.writeAsString(encoded, flush: true);
-      await temp.rename(file.path);
-    });
+    final task = _writing.then((_) => writeCache(encoded));
     _writing = task.catchError((_) {});
     return task;
+  }
+
+  Future<void> writeCache(String encoded) async {
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(encoded, flush: true);
+    await temp.rename(file.path);
   }
 
   void _update() {
@@ -221,8 +253,9 @@ class Inbox extends ChangeNotifier {
   }
 
   void start({bool first = false}) {
+    if (!connectedDevice) return;
     _backgroundLimit?.cancel();
-    if (Platform.isAndroid && !closed && !revoked) {
+    if (Platform.isAndroid) {
       LiveBridge.channel.setMethodCallHandler((call) async {
         if (call.method == 'replyReady') await _flushReplies();
       });
@@ -258,6 +291,7 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> reply(int message, String text) async {
+    if (!connectedDevice) throw ApiError(401);
     await api.call('POST', '/v1/reply', {'id': message, 'text': text.trim()});
     if (closed) return;
     for (final m in items) {
@@ -271,7 +305,7 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> _flushReplies() async {
-    if (closed || revoked) return;
+    if (!connectedDevice) return;
     if (_flushing) {
       _moreReplies = true;
       return;
@@ -285,7 +319,7 @@ class Inbox extends ChangeNotifier {
           id,
         );
         for (final entry in entries ?? const []) {
-          if (closed || revoked) return;
+          if (!connectedDevice) return;
           var sent = true;
           try {
             await reply(entry['id'], entry['text']);
@@ -349,6 +383,7 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> configure() async {
+    if (!connectedDevice) return;
     _dirty = true;
     if (_registering || closed || revoked) return;
     _registering = true;
@@ -359,6 +394,7 @@ class Inbox extends ChangeNotifier {
           'private': private,
           'tokens': push.tokens,
         });
+        _admin = config['admin'] == true;
         routes = List<String>.from(config['routes']);
         await _save();
       } while (_dirty && !closed);
@@ -372,7 +408,7 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> sync() async {
-    if (closed || revoked || demo) return;
+    if (!connectedDevice) return;
     if (_syncing) {
       _repeat = true;
       return;
@@ -383,7 +419,7 @@ class Inbox extends ChangeNotifier {
         _repeat = false;
         _prune();
         final List events = await api.call('GET', '/v1/messages?after=$cursor');
-        if (closed) return;
+        if (!connectedDevice) return;
         final fresh = <Json>[];
         for (final Json m in events) {
           final int next = m['id'];
@@ -405,11 +441,11 @@ class Inbox extends ChangeNotifier {
         _update();
         if (events.isNotEmpty || _pending.isNotEmpty) {
           await _save();
-          if (!closed && fresh.isNotEmpty) {
+          if (connectedDevice && fresh.isNotEmpty) {
             await LiveBridge.showBatch(id, fresh, private);
           }
           for (final state in ['received', 'read']) {
-            while (!closed) {
+            while (connectedDevice) {
               final ids =
                   _pending.keys
                       .where((id) => _pending[id] == state)
@@ -435,7 +471,7 @@ class Inbox extends ChangeNotifier {
   void read(Json m) {
     if (m['read'] == true) return;
     m['read'] = true;
-    _pending[m['id']] = 'read';
+    if (connectedDevice) _pending[m['id']] = 'read';
     _update();
     sync();
     _save();
@@ -454,7 +490,7 @@ class Inbox extends ChangeNotifier {
       _insertLocal(removed);
       rethrow;
     }
-    if (!demo && Platform.isAndroid) {
+    if (connectedDevice && Platform.isAndroid) {
       for (final m in removed) {
         if (m['display'] == null) continue;
         final tag = LiveBridge.tag(id, m);
@@ -474,7 +510,11 @@ class Inbox extends ChangeNotifier {
     final tags = items.map((m) => LiveBridge.tag(id, m)).toSet();
     final restored =
         messages
-            .where((m) => m['expires'] > now && tags.add(LiveBridge.tag(id, m)))
+            .where(
+              (m) =>
+                  (!paired || m['expires'] > now) &&
+                  tags.add(LiveBridge.tag(id, m)),
+            )
             .toList();
     items.addAll(restored);
     items.sort((a, b) => (b['id'] as int).compareTo(a['id']));
@@ -496,26 +536,49 @@ class Inbox extends ChangeNotifier {
     return restored.length;
   }
 
-  Future<void> unlink() async {
-    if (!revoked) await api.call('DELETE', '/v1/device');
-    if (Platform.isAndroid) {
-      await LiveBridge.channel.invokeMethod<void>('clear');
+  Future<void> unlink({bool localOnly = false}) async {
+    if (!paired) return;
+    await _save();
+    if (!localOnly && !revoked) {
+      try {
+        await api.call('DELETE', '/v1/device');
+      } on ApiError catch (e) {
+        if (e.status != 401) rethrow;
+      }
     }
-    dispose();
-    await storage.delete(key: 'session');
-    await _writing;
-    final cacheFile = file;
-    if (cacheFile != null && await cacheFile.exists()) await cacheFile.delete();
+    await storage.write(
+      key: 'session',
+      value: jsonEncode({...archive, 'archives': archives}),
+    );
+    paired = false;
+    _admin = false;
+    pause();
+    api.close();
+    api = Api(api.base);
+    routes.clear();
+    _pending.clear();
+    await _save();
+    if (Platform.isAndroid) {
+      LiveBridge.channel.setMethodCallHandler(null);
+      try {
+        await LiveBridge.channel.invokeMethod<void>('clear');
+      } on PlatformException {
+        // Expired notifications cannot act on this detached inbox.
+      }
+    }
+    _update();
   }
 
   @override
   void dispose() {
     if (closed) return;
     closed = true;
-    if (Platform.isAndroid) LiveBridge.channel.setMethodCallHandler(null);
+    if (paired && Platform.isAndroid) {
+      LiveBridge.channel.setMethodCallHandler(null);
+    }
     pause();
     push.dispose();
-    api.close();
+    if (id.isNotEmpty) api.close();
     super.dispose();
   }
 }

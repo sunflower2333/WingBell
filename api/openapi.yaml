@@ -6,6 +6,35 @@ info:
 servers:
   - url: https://push.example.com
 paths:
+  /v1/admin/update:
+    get:
+      summary: Read server version and update state
+      security: [{adminDevice: []}]
+      parameters:
+        - in: query
+          name: check
+          schema: {type: integer, enum: [1]}
+          description: Query the latest stable GitHub release instead of polling local state.
+      responses:
+        '200': {$ref: '#/components/responses/UpdateState'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '502': {description: Release metadata unavailable or invalid}
+    post:
+      summary: Install the latest stable release after verifying the requested version
+      security: [{adminDevice: []}]
+      parameters:
+        - in: query
+          name: version
+          required: true
+          schema: {type: string, example: v0.2.0}
+      responses:
+        '200': {$ref: '#/components/responses/UpdateState'}
+        '202': {$ref: '#/components/responses/UpdateState'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '409': {description: Busy, unsupported or release changed}
+        '502': {description: Release metadata unavailable or invalid}
   /health:
     get:
       summary: Process health
@@ -24,6 +53,113 @@ paths:
       responses:
         '200': {description: MCP response}
         '202': {description: Notification accepted}
+  /v1/admin/codes:
+    get:
+      summary: List active pairing codes without secrets
+      security: [{adminDevice: []}]
+      responses:
+        '200':
+          description: Unexpired and unused pairing codes
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/CodeInfo'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+    post:
+      summary: Issue a single-use ordinary device code for ten minutes
+      security: [{adminDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '201':
+          description: The code and optional base64 PNG are only returned once
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/CodeInfo'}
+                  - type: object
+                    required: [code]
+                    properties:
+                      code: {type: string, pattern: '^[a-f0-9]{32}$'}
+                      qr: {type: string, format: byte}
+        '400': {description: Invalid name}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+  /v1/admin/codes/{id}:
+    delete:
+      summary: Revoke a pending pairing code
+      security: [{adminDevice: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Revoked}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '404': {description: Unknown code}
+  /v1/admin/keys:
+    get:
+      summary: List MCP and HTTP key metadata
+      security: [{adminDevice: []}]
+      responses:
+        '200':
+          description: Most recent keys first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/KeyInfo'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+    post:
+      summary: Create a client key
+      security: [{adminDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '201':
+          description: The only response containing the secret
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/KeyInfo'}
+                  - type: object
+                    required: [key]
+                    properties:
+                      key: {type: string}
+        '400': {description: Invalid key name}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+  /v1/admin/keys/{id}:
+    delete:
+      summary: Revoke a client key immediately
+      security: [{adminDevice: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Revoked}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '404': {description: Unknown key}
   /v1/pair:
     post:
       summary: Redeem a single-use ten-minute code
@@ -45,9 +181,11 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [id, token, admin]
                 properties:
                   id: {type: string}
                   token: {type: string}
+                  admin: {type: boolean, description: Server-assigned administrator role}
         '403': {description: Invalid or expired code}
   /v1/device:
     put:
@@ -79,6 +217,7 @@ paths:
                 type: object
                 properties:
                   routes: {type: array, items: {type: string}}
+                  admin: {type: boolean, description: Current key management permission}
     delete:
       summary: Revoke the calling device
       security: [{device: []}]
@@ -207,10 +346,42 @@ paths:
       responses:
         '204': {description: Recorded}
 components:
+  responses:
+    UpdateState:
+      description: Server version and update progress
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [state, current, arch]
+            properties:
+              current: {type: string}
+              latest: {type: string}
+              arch: {type: string}
+              state:
+                type: string
+                enum: [idle, checking, available, current, no_release, downloading, restarting, rolled_back, failed, unsupported]
   securitySchemes:
+    adminDevice: {type: http, scheme: bearer, description: Administrator device token issued at pairing}
     agent: {type: http, scheme: bearer, description: Per-agent API key}
     device: {type: http, scheme: bearer, description: Token returned during pairing}
   schemas:
+    CodeInfo:
+      type: object
+      required: [id, name, expires, admin]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        expires: {type: integer, format: int64, description: Unix time in seconds}
+        admin: {type: boolean}
+    KeyInfo:
+      type: object
+      required: [id, name, created, legacy]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        created: {type: integer, format: int64, description: Unix seconds or zero for legacy keys}
+        legacy: {type: boolean, description: Configured via the server environment}
     Send:
       type: object
       required: [title, body]

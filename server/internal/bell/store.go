@@ -20,10 +20,20 @@ const schema = `
 PRAGMA busy_timeout=5000;
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS api_keys(
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS revoked_env_keys(digest TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS grants(hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS grant_info(
+ digest TEXT PRIMARY KEY REFERENCES grants(hash) ON DELETE CASCADE,
+ id TEXT UNIQUE NOT NULL, name TEXT NOT NULL, verifier TEXT NOT NULL);
+INSERT OR IGNORE INTO grant_info(digest,id,name,verifier)
+ SELECT hash,lower(hex(randomblob(16))),'CLI','' FROM grants;
 CREATE TABLE IF NOT EXISTS devices(
  id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT UNIQUE NOT NULL, platform TEXT NOT NULL,
  tokens TEXT NOT NULL DEFAULT '{}', private INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS admin_devices(
+ device TEXT PRIMARY KEY REFERENCES devices ON DELETE CASCADE, verifier TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, nonce TEXT NOT NULL, spec TEXT NOT NULL,
  created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(agent,nonce));
@@ -61,11 +71,49 @@ func random(n int) string {
 func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 func now() int64           { return time.Now().Unix() }
 
-func Grant(db *sql.DB) (string, error) {
-	code := random(16)
-	_, err := db.Exec("INSERT INTO grants VALUES(?,?)", hash(code), now()+600)
-	return code, err
+type grantInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Expires int64  `json:"expires"`
+	Admin   bool   `json:"admin"`
+	Code    string `json:"code,omitempty"`
+	QR      []byte `json:"qr,omitempty"`
 }
+
+func issueGrant(db *sql.DB, name, verifier string) (grantInfo, error) {
+	grant := grantInfo{ID: random(16), Name: name, Expires: now() + 600, Admin: verifier != "", Code: random(16)}
+	tx, err := db.Begin()
+	if err != nil {
+		return grantInfo{}, err
+	}
+	defer tx.Rollback()
+	if verifier != "" {
+		if _, err = tx.Exec("DELETE FROM grants WHERE hash IN (SELECT digest FROM grant_info WHERE verifier<>'')"); err != nil {
+			return grantInfo{}, err
+		}
+	}
+	digest := hash(grant.Code)
+	if _, err = tx.Exec("INSERT INTO grants(hash,expires) VALUES(?,?)", digest, grant.Expires); err != nil {
+		return grantInfo{}, err
+	}
+	if _, err = tx.Exec("INSERT INTO grant_info(digest,id,name,verifier) VALUES(?,?,?,?)", digest, grant.ID, grant.Name, verifier); err != nil {
+		return grantInfo{}, err
+	}
+	return grant, tx.Commit()
+}
+func Grant(db *sql.DB) (string, error) {
+	g, err := issueGrant(db, "CLI", "")
+	return g.Code, err
+}
+
+func AdminGrant(db *sql.DB, token string) (string, error) {
+	if token == "" {
+		return "", errors.New("set WINGBELL_ADMIN_TOKEN to match the running server")
+	}
+	g, err := issueGrant(db, "CLI", hash(token))
+	return g.Code, err
+}
+
 func Revoke(db *sql.DB, id string) error {
 	res, err := db.Exec("DELETE FROM devices WHERE id=?", id)
 	if err != nil {
@@ -84,6 +132,7 @@ type Pair struct {
 	Platform string `json:"platform"`
 }
 type Session struct {
+	Admin bool   `json:"admin"`
 	ID    string `json:"id"`
 	Token string `json:"token"`
 }
@@ -98,16 +147,33 @@ func (b *Bell) pair(p Pair) (Session, error) {
 		return out, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("DELETE FROM grants WHERE hash=? AND expires>?", hash(p.Code), now())
+	digest := hash(p.Code)
+	var verifier string
+	if err := tx.QueryRow("SELECT verifier FROM grant_info WHERE digest=?", digest).Scan(&verifier); err != nil {
+		return out, errors.New("invalid pairing code")
+	}
+	admin := verifier != ""
+	if admin && verifier != b.adminDigest {
+		return out, errors.New("invalid admin pairing code")
+	}
+	res, err := tx.Exec("DELETE FROM grants WHERE hash=? AND expires>?", digest, now())
 	if err != nil {
 		return out, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return out, errors.New("invalid or expired code")
 	}
-	out = Session{random(8), random(32)}
+	out = Session{ID: random(8), Token: random(32), Admin: admin}
 	if _, err = tx.Exec("INSERT INTO devices(id,name,hash,platform) VALUES(?,?,?,?)", out.ID, p.Name, hash(out.Token), p.Platform); err != nil {
 		return Session{}, err
+	}
+	if admin {
+		if b.adminDigest == "" {
+			return Session{}, errors.New("admin unavailable")
+		}
+		if _, err = tx.Exec("INSERT INTO admin_devices(device,verifier) VALUES(?,?)", out.ID, b.adminDigest); err != nil {
+			return Session{}, err
+		}
 	}
 	return out, tx.Commit()
 }

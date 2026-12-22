@@ -14,8 +14,6 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -27,16 +25,19 @@ private const val REPLIES = "wingbell_pending_replies"
 private const val INPUT = "answer"
 private const val ENTRY = 41
 private const val REPLY_ENTRY = 42
-private const val LOCAL = "preview"
 private const val OPEN_QUESTION = "life.kancy.wingbell.OPEN_QUESTION/"
 
 private fun Context.manager() = getSystemService(NotificationManager::class.java)
 private fun Context.replies() = getSharedPreferences(REPLIES, Context.MODE_PRIVATE)
+private fun Context.accent(): Int =
+    if (Build.VERSION.SDK_INT >= 31) getColor(android.R.color.system_accent1_600)
+    else Color.rgb(98, 81, 205)
+
 private fun Context.builder(channel: String): Notification.Builder {
     @Suppress("DEPRECATION")
     val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel) else Notification.Builder(this)
     return builder.setSmallIcon(R.drawable.ic_wingbell)
-        .setColor(Color.rgb(98, 81, 205))
+        .setColor(accent())
         .setVisibility(Notification.VISIBILITY_PRIVATE)
         .setContentIntent(PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -66,10 +67,6 @@ class ReplyReceiver : BroadcastReceiver() {
             ?: RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)?.toString())
             ?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (intent.getLongExtra("expires", 0L) <= System.currentTimeMillis() / 1000) return
-        if (device == LOCAL) {
-            context.confirm(tag, "已收到演示回复", "仅在这台手机上演示，未发送到服务器")
-            return
-        }
         if (!device.matches(Regex("[a-f0-9]{16}")) || id.toLongOrNull() == null) return
         if (answer.toByteArray().size > 4096) {
             context.confirm(tag, "回复太长", "请打开 WingBell，在消息详情中缩短回复后重试")
@@ -88,26 +85,6 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
     private val taps = MethodChannel(messenger, "wingbell/notificationTap")
     private val manager = activity.manager()
     private val wake: () -> Unit = { channel.invokeMethod("replyReady", null) }
-    private val handler = Handler(Looper.getMainLooper())
-    private var preview: Map<*, *>? = null
-    private val deliver = Runnable {
-        val data = preview ?: return@Runnable
-        preview = null
-        runCatching { show(data) }.onFailure { android.util.Log.w("WingBell", "Preview notification unavailable") }
-    }
-
-    fun onHidden() {
-        if (preview != null) {
-            handler.removeCallbacks(deliver)
-            handler.postDelayed(deliver, 3000)
-        }
-    }
-
-    fun onVisible() {
-        // Returning early cancels the example instead of firing over the app.
-        handler.removeCallbacks(deliver)
-        preview = null
-    }
 
     init {
         // Flutter drains the initial launch intent once its navigator is ready.
@@ -137,7 +114,6 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
-                    "status" -> result.success(status())
                     "alertSettings" -> {
                         val settings = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                             .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
@@ -146,21 +122,6 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
                             activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName)))
                         }
                         result.success(null)
-                    }
-                    "previewAfterExit" -> {
-                        val data = call.arguments as Map<*, *>
-                        require(data["device"] == LOCAL && data["display"] in listOf("question","alert"))
-                        for (name in listOf("alert", "question")) {
-                            manager.cancel("preview/$name", ENTRY)
-                            manager.cancel("preview/$name", REPLY_ENTRY)
-                        }
-                        preview = data
-                        if (!activity.moveTaskToBack(true)) {
-                            preview = null
-                            result.error("background", "Cannot leave the app", null)
-                        } else {
-                            result.success(null)
-                        }
                     }
                     "settings" -> {
                         val action = if (Build.VERSION.SDK_INT >= 36)
@@ -216,23 +177,8 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
 
     fun detach() {
         taps.setMethodCallHandler(null)
-        onVisible()
         if (ReplyReceiver.wake === wake) ReplyReceiver.wake = null
         channel.setMethodCallHandler(null)
-    }
-
-    private fun status(): Map<String, Boolean> {
-        val supported = Build.VERSION.SDK_INT >= 36
-        val enabled = Build.VERSION.SDK_INT < 24 || manager.areNotificationsEnabled()
-        return mapOf(
-            "supported" to supported,
-            "enabled" to enabled,
-            "banner" to (Build.VERSION.SDK_INT < 26 || (manager.getNotificationChannel(ALERTS)?.importance ?: 0) >= NotificationManager.IMPORTANCE_HIGH),
-            "allowed" to (supported && manager.canPostPromotedNotifications()),
-            "promoted" to (supported && manager.activeNotifications.any {
-                it.id == ENTRY && it.notification.flags and Notification.FLAG_PROMOTED_ONGOING != 0
-            })
-        )
     }
 
     private fun pending(device: String): List<Map<String, Any>> {
@@ -274,7 +220,7 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         if (alert && Build.VERSION.SDK_INT < 26) notice.setPriority(Notification.PRIORITY_HIGH)
         if (taskAlert) {
             notice.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
-            notice.setShortCriticalText(if (data["device"] == LOCAL) "校验中" else "进行中")
+            notice.setShortCriticalText("进行中")
         } else if (running) {
             val percent = (data["progress"] as Number).toInt().coerceIn(0, 100)
             if (Build.VERSION.SDK_INT >= 36) {
@@ -282,7 +228,7 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
                 notice.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
                 notice.setShortCriticalText("$percent%")
                 notice.setStyle(Notification.ProgressStyle()
-                    .addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(Color.rgb(114, 91, 227)))
+                    .addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(activity.accent()))
                     .setProgress(percent))
             } else {
                 notice.setProgress(100, percent, false)

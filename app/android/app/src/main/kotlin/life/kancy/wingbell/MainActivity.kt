@@ -18,16 +18,6 @@ class MainActivity : FlutterActivity() {
         live?.onNotificationTap()
     }
 
-    override fun onStart() {
-        super.onStart()
-        live?.onVisible()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        live?.onHidden()
-    }
-
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         live?.detach()
         live = null
@@ -37,6 +27,23 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         live = LiveNotifications(this, engine.dartExecutor.binaryMessenger)
+        MethodChannel(engine.dartExecutor.binaryMessenger, "wingbell/theme").setMethodCallHandler { call, result ->
+            if (call.method != "tones") {
+                result.notImplemented()
+            } else if (Build.VERSION.SDK_INT < 31) {
+                result.success(null)
+            } else {
+                val tones = listOf(
+                    android.R.color.system_accent1_600, android.R.color.system_accent1_200,
+                    android.R.color.system_accent1_100, android.R.color.system_accent1_700,
+                    android.R.color.system_accent2_600, android.R.color.system_accent2_200,
+                    android.R.color.system_accent2_100, android.R.color.system_accent2_700,
+                    android.R.color.system_accent3_600, android.R.color.system_accent3_200,
+                    android.R.color.system_accent3_100, android.R.color.system_accent3_700
+                )
+                result.success(tones.map { getColor(it) })
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notifications = getSystemService(NotificationManager::class.java)
             for (level in listOf("normal", "high", "urgent")) {

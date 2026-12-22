@@ -11,23 +11,49 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strings"
+	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/skip2/go-qrcode"
 	"github.com/sunflower2333/WingBell/server/internal/bell"
+	"github.com/sunflower2333/WingBell/server/internal/update"
 )
+
+var restart = errors.New("restart after update")
 
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.LUTC)
 	if e := run(os.Args[1:]); e != nil {
+		if errors.Is(e, restart) {
+			os.Exit(update.RestartCode)
+		}
 		log.Fatal(e)
 	}
 }
 
+func checkOrigin(origin string) error {
+	u, e := url.Parse(origin)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || len(origin) > 512 {
+		return errors.New("expected an HTTPS origin")
+	}
+	return nil
+}
+
+func printCode(origin, code string) error {
+	raw, _ := json.Marshal(map[string]string{"url": origin, "code": code})
+	qr, e := qrcode.New(string(raw), qrcode.Medium)
+	if e != nil {
+		return e
+	}
+	fmt.Printf("%s\nServer: %s\nSingle-use pairing code (10 minutes): %s\n", qr.ToSmallString(false), origin, code)
+	return nil
+}
+
 func run(args []string) error {
-	const usage = "wingbell [serve | pair https://host | revoke DEVICE_ID | devices]\nSet WINGBELL_DB and WINGBELL_API_KEY. Terminate HTTPS at a reverse proxy."
+	const usage = "wingbell [serve | version | pair https://host [--admin] | revoke DEVICE_ID | devices]\nSet WINGBELL_ADMIN_TOKEN for in-app key management. Terminate HTTPS for the API at a reverse proxy."
 	cmd := "serve"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -36,9 +62,24 @@ func run(args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
+	if cmd == "version" {
+		fmt.Println(update.Version)
+		return nil
+	}
 	path := os.Getenv("WINGBELL_DB")
 	if path == "" {
 		path = "wingbell.db"
+	}
+	dir := os.Getenv("WINGBELL_UPDATE_DIR")
+	if dir == "" {
+		dir = filepath.Join(filepath.Dir(path), ".wingbell-updates")
+	}
+	dir, e := filepath.Abs(dir)
+	if e != nil {
+		return e
+	}
+	if cmd == "serve" && runtime.GOOS == "linux" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") && os.Getenv("WINGBELL_DISABLE_UPDATES") != "1" {
+		return update.Supervise(dir)
 	}
 	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
@@ -52,24 +93,22 @@ func run(args []string) error {
 	defer db.Close()
 	switch cmd {
 	case "pair":
-		if len(args) != 2 {
+		if len(args) != 2 && !(len(args) == 3 && args[2] == "--admin") {
 			return errors.New(usage)
 		}
-		u, e := url.Parse(args[1])
-		if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
-			return errors.New("expected an HTTPS origin")
+		if e := checkOrigin(args[1]); e != nil {
+			return e
 		}
-		code, e := bell.Grant(db)
+		var code string
+		if len(args) == 3 {
+			code, e = bell.AdminGrant(db, os.Getenv("WINGBELL_ADMIN_TOKEN"))
+		} else {
+			code, e = bell.Grant(db)
+		}
 		if e != nil {
 			return e
 		}
-		raw, _ := json.Marshal(map[string]string{"url": args[1], "code": code})
-		qr, e := qrcode.New(string(raw), qrcode.Medium)
-		if e != nil {
-			return e
-		}
-		fmt.Printf("%s\nServer: %s\nSingle-use pairing code (10 minutes): %s\n", qr.ToSmallString(false), args[1], code)
-		return nil
+		return printCode(args[1], code)
 	case "revoke":
 		if len(args) != 2 {
 			return errors.New(usage)
@@ -89,7 +128,7 @@ func run(args []string) error {
 			fmt.Printf("%s  %s  %q\n", id, p, name)
 		}
 		return rows.Err()
-	case "serve":
+	case "serve", "serve-worker":
 	default:
 		return errors.New(usage)
 	}
@@ -106,7 +145,7 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
-	b, e := bell.New(db, agents, providers)
+	b, e := bell.NewWithAdmin(db, agents, providers, os.Getenv("WINGBELL_ADMIN_TOKEN"))
 	if e != nil {
 		return e
 	}
@@ -115,24 +154,67 @@ func run(args []string) error {
 		addr = "127.0.0.1:8787"
 	}
 	host, _, e := net.SplitHostPort(addr)
-	if e != nil || !net.ParseIP(host).IsLoopback() {
+	if e != nil || (!net.ParseIP(host).IsLoopback() && !(host == "0.0.0.0" && os.Getenv("WINGBELL_CONTAINER") == "1")) {
 		return errors.New("bind to a loopback IP behind an HTTPS reverse proxy")
 	}
-	srv := http.Server{Addr: addr, Handler: b.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 16384}
+	b.PublicURL = os.Getenv("WINGBELL_PUBLIC_URL")
+	if b.PublicURL != "" {
+		if e := checkOrigin(b.PublicURL); e != nil {
+			return e
+		}
+	}
+	ln, e := net.Listen("tcp", addr)
+	if e != nil {
+		return e
+	}
+	defer ln.Close()
+	if b.PublicURL != "" {
+		code, e := b.BootstrapCode()
+		if e != nil {
+			return e
+		}
+		if code != "" {
+			fmt.Println("Administrator pairing. Keep this code private.")
+			if e := printCode(b.PublicURL, code); e != nil {
+				return e
+			}
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var restarting atomic.Bool
+	var requestRestart func()
+	if cmd == "serve-worker" {
+		requestRestart = func() { restarting.Store(true); stop() }
+	}
+	b.Updates = update.New(update.Version, dir, requestRestart)
+	srv := http.Server{Addr: addr, Handler: b.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 75 * time.Second, MaxHeaderBytes: 16384}
+	if cmd == "serve-worker" {
+		if e := update.Ready(); e != nil {
+			return e
+		}
+	}
 	done := make(chan struct{})
+	drained := make(chan struct{})
 	go func() { defer close(done); b.Run(ctx) }()
 	go func() {
 		<-ctx.Done()
-		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(c)
+		_ = srv.Shutdown(shutdown)
+		close(drained)
 	}()
 	log.Printf("Listening on %s with %d push providers", addr, len(providers))
-	e = srv.ListenAndServe()
+	if os.Getenv("WINGBELL_ADMIN_TOKEN") == "" {
+		log.Print("Administrator pairing disabled. Set WINGBELL_ADMIN_TOKEN to enable it.")
+	}
+	e = srv.Serve(ln)
 	stop()
 	<-done
+	<-drained
+	if restarting.Load() {
+		return restart
+	}
 	if errors.Is(e, http.ErrServerClosed) {
 		return nil
 	}

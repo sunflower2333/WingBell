@@ -1,6 +1,8 @@
 name: Build MCP and server
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
     paths: ['server/**', 'api/**', '.github/workflows/mcp.yml']
   workflow_dispatch:
 permissions:
@@ -23,14 +25,25 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Verify and test
         run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
+          fi
           go mod verify
           go vet ./...
           go test -race ./...
       - name: Cross-compile Linux binaries
         run: |
           mkdir -p dist
+          flags="-s -w"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            flags="$flags -X github.com/sunflower2333/WingBell/server/internal/update.Version=$GITHUB_REF_NAME"
+          fi
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o dist/wingbell ./cmd/wingbell
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="$flags" -o dist/wingbell ./cmd/wingbell
+            if [[ "$arch" == amd64 && "$GITHUB_REF_TYPE" == tag ]]; then
+              test "$(dist/wingbell version)" = "$GITHUB_REF_NAME"
+            fi
+            if [[ "$arch" == amd64 ]]; then bash test/launcher.sh dist/wingbell; fi
             tar czf "dist/wingbell-linux-$arch.tar.gz" -C dist wingbell
           done
           cd dist && sha256sum *.tar.gz > SHA256SUMS
@@ -42,3 +55,22 @@ jobs:
             server/dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: server
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WingBell-Linux
+      - name: Publish stable server release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "WingBell Server $GITHUB_REF_NAME" \
+            wingbell-linux-amd64.tar.gz wingbell-linux-arm64.tar.gz SHA256SUMS
