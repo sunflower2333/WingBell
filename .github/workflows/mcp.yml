@@ -1,0 +1,44 @@
+name: Build MCP and server
+on:
+  push:
+    paths: ['server/**', 'api/**', '.github/workflows/mcp.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Verify and test
+        run: |
+          go mod verify
+          go vet ./...
+          go test -race ./...
+      - name: Cross-compile Linux binaries
+        run: |
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o dist/wingbell ./cmd/wingbell
+            tar czf "dist/wingbell-linux-$arch.tar.gz" -C dist wingbell
+          done
+          cd dist && sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WingBell-Linux
+          path: |
+            server/dist/*.tar.gz
+            server/dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0

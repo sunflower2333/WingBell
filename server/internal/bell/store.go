@@ -1,0 +1,262 @@
+// Package bell implements the single-owner WingBell inbox.
+package bell
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	_ "modernc.org/sqlite"
+)
+
+const schema = `
+PRAGMA busy_timeout=5000;
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS grants(hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT UNIQUE NOT NULL, platform TEXT NOT NULL,
+ tokens TEXT NOT NULL DEFAULT '{}', private INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS messages(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, nonce TEXT NOT NULL, spec TEXT NOT NULL,
+ created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(agent,nonce));
+CREATE TABLE IF NOT EXISTS deliveries(
+ msg INTEGER REFERENCES messages ON DELETE CASCADE, device TEXT REFERENCES devices ON DELETE CASCADE,
+ state TEXT NOT NULL, route TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(msg,device));
+CREATE INDEX IF NOT EXISTS inbox ON deliveries(device,msg);
+CREATE INDEX IF NOT EXISTS jobs ON deliveries(state,due);
+`
+
+func Open(file string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func random(n int) string {
+	v := make([]byte, n)
+	if _, err := rand.Read(v); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(v)
+}
+func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func now() int64           { return time.Now().Unix() }
+
+func Grant(db *sql.DB) (string, error) {
+	code := random(16)
+	_, err := db.Exec("INSERT INTO grants VALUES(?,?)", hash(code), now()+600)
+	return code, err
+}
+func Revoke(db *sql.DB, id string) error {
+	res, err := db.Exec("DELETE FROM devices WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if n == 0 {
+		return errors.New("unknown device")
+	}
+	return err
+}
+
+type Pair struct {
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+}
+type Session struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+func (b *Bell) pair(p Pair) (Session, error) {
+	var out Session
+	if strings.TrimSpace(p.Name) == "" || len(p.Name) > 96 || (p.Platform != "android" && p.Platform != "ios") {
+		return out, errors.New("invalid device")
+	}
+	tx, err := b.db.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("DELETE FROM grants WHERE hash=? AND expires>?", hash(p.Code), now())
+	if err != nil {
+		return out, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return out, errors.New("invalid or expired code")
+	}
+	out = Session{random(8), random(32)}
+	if _, err = tx.Exec("INSERT INTO devices(id,name,hash,platform) VALUES(?,?,?,?)", out.ID, p.Name, hash(out.Token), p.Platform); err != nil {
+		return Session{}, err
+	}
+	return out, tx.Commit()
+}
+
+type Send struct {
+	Title    string `json:"title" jsonschema:"Notification title"`
+	Body     string `json:"body" jsonschema:"Markdown body without secrets"`
+	Channel  string `json:"channel,omitempty" jsonschema:"Inbox category"`
+	Priority string `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
+	Device   string `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all paired devices."`
+	Nonce    string `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
+	TTL      int64  `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
+}
+type Message struct {
+	ID      int64  `json:"id"`
+	Agent   string `json:"agent"`
+	Created int64  `json:"created"`
+	Expires int64  `json:"expires"`
+	Send
+}
+type Receipt struct {
+	ID        int64 `json:"id"`
+	Duplicate bool  `json:"duplicate"`
+}
+type Device struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+}
+type Delivery struct {
+	Device string `json:"device_id"`
+	State  string `json:"state"`
+	Route  string `json:"route"`
+}
+
+func (b *Bell) devices() ([]Device, error) {
+	out := []Device{}
+	rows, err := b.db.Query("SELECT id,name,platform FROM devices ORDER BY name,id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d Device
+		if err = rows.Scan(&d.ID, &d.Name, &d.Platform); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+func (b *Bell) send(agent string, s Send) (Receipt, error) {
+	var out Receipt
+	s.Title = strings.TrimSpace(s.Title)
+	if s.Priority == "" {
+		s.Priority = "normal"
+	}
+	if s.Channel == "" {
+		s.Channel = "general"
+	}
+	if s.TTL == 0 {
+		s.TTL = 604800
+	}
+	if s.Nonce == "" {
+		s.Nonce = random(16)
+	}
+	if s.Title == "" || utf8.RuneCountInString(s.Title) > 120 || strings.TrimSpace(s.Body) == "" || len(s.Body) > 16384 ||
+		len(s.Channel) > 96 || len(s.Nonce) > 128 || s.TTL < 1 || s.TTL > 2592000 ||
+		(s.Priority != "normal" && s.Priority != "high" && s.Priority != "urgent") {
+		return out, errors.New("invalid message, priority or TTL")
+	}
+	spec, _ := json.Marshal(s)
+	tx, err := b.db.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	stamp := now()
+	res, err := tx.Exec("INSERT INTO messages(agent,nonce,spec,created,expires) VALUES(?,?,?,?,?) ON CONFLICT(agent,nonce) DO NOTHING", agent, s.Nonce, string(spec), stamp, stamp+s.TTL)
+	if err != nil {
+		return out, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var original string
+		if err = tx.QueryRow("SELECT id,spec FROM messages WHERE agent=? AND nonce=?", agent, s.Nonce).Scan(&out.ID, &original); err != nil {
+			return out, err
+		}
+		if original != string(spec) {
+			return Receipt{}, errors.New("idempotency key conflict")
+		}
+		out.Duplicate = true
+		return out, nil
+	}
+	out.ID, err = res.LastInsertId()
+	if err != nil {
+		return out, err
+	}
+	res, err = tx.Exec(`INSERT INTO deliveries(msg,device,state,due)
+ SELECT ?,id,'queued',? FROM devices WHERE ?='' OR id=?`, out.ID, stamp+4, s.Device, s.Device)
+	if err != nil {
+		return out, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Receipt{}, errors.New("no matching paired device")
+	}
+	if err = tx.Commit(); err != nil {
+		return Receipt{}, err
+	}
+	b.signal(s.Device)
+	return out, nil
+}
+
+func (b *Bell) inbox(id string, after int64) ([]Message, error) {
+	rows, err := b.db.Query(`SELECT m.id,m.agent,m.spec,m.created,m.expires FROM deliveries d JOIN messages m ON m.id=d.msg
+ WHERE d.device=? AND m.id>? AND m.expires>? ORDER BY m.id LIMIT 50`, id, after, now())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var m Message
+		var spec string
+		if err = rows.Scan(&m.ID, &m.Agent, &spec, &m.Created, &m.Expires); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(spec), &m.Send); err != nil {
+			return nil, err
+		}
+		m.Nonce = ""
+		m.Device = ""
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+func (b *Bell) status(agent string, id int64) ([]Delivery, error) {
+	rows, err := b.db.Query(`SELECT d.device,CASE WHEN m.expires<=? AND d.state NOT IN ('read','received') THEN 'expired' ELSE d.state END,d.route
+ FROM deliveries d JOIN messages m ON m.id=d.msg WHERE m.agent=? AND d.msg=? ORDER BY d.device`, now(), agent, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Delivery{}
+	for rows.Next() {
+		var d Delivery
+		if err = rows.Scan(&d.Device, &d.State, &d.Route); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("unknown message")
+	}
+	return out, rows.Err()
+}
