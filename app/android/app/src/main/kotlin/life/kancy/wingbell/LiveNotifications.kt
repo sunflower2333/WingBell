@@ -26,6 +26,7 @@ private const val ALERTS = "wingbell_alerts"
 private const val REPLIES = "wingbell_pending_replies"
 private const val INPUT = "answer"
 private const val ENTRY = 41
+private const val REPLY_ENTRY = 42
 private const val LOCAL = "preview"
 private const val OPEN_QUESTION = "life.kancy.wingbell.OPEN_QUESTION/"
 
@@ -43,6 +44,7 @@ private fun Context.builder(channel: String): Notification.Builder {
 }
 
 private fun Context.confirm(tag: String, title: String, detail: String) {
+    manager().cancel(tag, REPLY_ENTRY)
     val notice = builder(TASKS).setContentTitle(title).setContentText(detail)
         .setAutoCancel(true).setOnlyAlertOnce(true)
     if (Build.VERSION.SDK_INT >= 26) notice.setTimeoutAfter(30000)
@@ -60,8 +62,10 @@ class ReplyReceiver : BroadcastReceiver() {
         val parts = intent.data?.pathSegments ?: return
         if (parts.size != 3) return
         val (device, id, tag) = parts
-        val answer = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)
-            ?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val answer = (intent.getStringExtra("choice")
+            ?: RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT)?.toString())
+            ?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (intent.getLongExtra("expires", 0L) <= System.currentTimeMillis() / 1000) return
         if (device == LOCAL) {
             context.confirm(tag, "已收到演示回复", "仅在这台手机上演示，未发送到服务器")
             return
@@ -146,7 +150,10 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
                     "previewAfterExit" -> {
                         val data = call.arguments as Map<*, *>
                         require(data["device"] == LOCAL && data["display"] in listOf("question","alert"))
-                        manager.cancel(data["tag"] as String, ENTRY)
+                        for (name in listOf("alert", "question")) {
+                            manager.cancel("preview/$name", ENTRY)
+                            manager.cancel("preview/$name", REPLY_ENTRY)
+                        }
                         preview = data
                         if (!activity.moveTaskToBack(true)) {
                             preview = null
@@ -170,6 +177,7 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
                     }
                     "cancel" -> {
                         manager.cancel(call.arguments as String, ENTRY)
+                        manager.cancel(call.arguments as String, REPLY_ENTRY)
                         result.success(null)
                     }
                     "pending" -> result.success(pending(call.arguments as String))
@@ -246,25 +254,27 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         val kind = data["display"] as String
         val running = kind == "live"
         val waiting = kind == "question"
-        val pendingBuild = waiting && data["activeTask"] == true && Build.VERSION.SDK_INT >= 36
+        val active = data["activeTask"] == true
+        val taskAlert = kind == "alert" && active && Build.VERSION.SDK_INT >= 36
         val alert = kind == "alert" || waiting
         val text = data["text"] as String
         val expires = (data["expires"] as Number).toLong()
         val ttl = expires * 1000 - System.currentTimeMillis()
         if (ttl <= 0) return
+        if (!waiting) manager.cancel(tag, REPLY_ENTRY)
         val notice = activity.builder(if (alert) ALERTS else TASKS)
             .setContentTitle(data["title"] as String)
             .setContentText(text)
-            .setOngoing(running || pendingBuild)
-            .setAutoCancel(!running && !pendingBuild)
+            .setOngoing(running || taskAlert)
+            .setAutoCancel(!running && !taskAlert)
             .setOnlyAlertOnce(running)
-            .setCategory(if (running) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_MESSAGE)
+            .setCategory(if (waiting) Notification.CATEGORY_MESSAGE else if (running || taskAlert) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_REMINDER)
         if (Build.VERSION.SDK_INT >= 26) notice.setTimeoutAfter(ttl)
         @Suppress("DEPRECATION")
         if (alert && Build.VERSION.SDK_INT < 26) notice.setPriority(Notification.PRIORITY_HIGH)
-        if (pendingBuild) {
+        if (taskAlert) {
             notice.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
-            notice.setShortCriticalText("待确认")
+            notice.setShortCriticalText(if (data["device"] == LOCAL) "校验中" else "进行中")
         } else if (running) {
             val percent = (data["progress"] as Number).toInt().coerceIn(0, 100)
             if (Build.VERSION.SDK_INT >= 36) {
@@ -287,6 +297,25 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
             val tap = PendingIntent.getActivity(activity, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             notice.setContentIntent(tap)
+            // A promoted task panel may hide RemoteInput. Keep the conversation
+            // in a regular notification with its own expandable action row.
+            if (active && Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications()) {
+                val task = activity.builder(TASKS)
+                    .setContentTitle(data["title"] as String)
+                    .setContentText("任务等待确认，请在通知栏展开问题并回复")
+                    .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(ttl)
+                    .setShortCriticalText("待确认").setContentIntent(tap)
+                    .addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+                manager.notify(tag, ENTRY, task.build())
+            } else {
+                manager.cancel(tag, ENTRY)
+            }
+            if (Build.VERSION.SDK_INT >= 24) {
+                @Suppress("DEPRECATION")
+                val thread = Notification.MessagingStyle("我")
+                    .addMessage(text, System.currentTimeMillis(), data["title"] as String)
+                notice.setStyle(thread)
+            }
         }
         if (waiting && Build.VERSION.SDK_INT >= 24) {
             val uri = Uri.Builder().scheme("wingbell").authority("reply")
@@ -295,13 +324,23 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val pending = PendingIntent.getBroadcast(activity, 0, intent, flags)
-            val input = RemoteInput.Builder(INPUT).setLabel("输入回复").build()
+            val input = RemoteInput.Builder(INPUT).setLabel("输入回复").setAllowFreeFormInput(true).build()
             val reply = Notification.Action.Builder(Icon.createWithResource(activity, R.drawable.ic_wingbell),
                 "回复", pending).addRemoteInput(input)
             if (Build.VERSION.SDK_INT >= 28) reply.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
             if (Build.VERSION.SDK_INT >= 31) reply.setAuthenticationRequired(true)
             notice.addAction(reply.build())
+            val choices = (data["choices"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+            for ((index, label) in choices.take(2).withIndex()) {
+                val choose = Intent(intent).setAction("wingbell.choice.$index").putExtra("choice", label)
+                val action = Notification.Action.Builder(
+                    Icon.createWithResource(activity, R.drawable.ic_wingbell), label,
+                    PendingIntent.getBroadcast(activity, 0, choose,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true)
+                notice.addAction(action.build())
+            }
         }
-        manager.notify(tag, ENTRY, notice.build())
+        manager.notify(tag, if (waiting) REPLY_ENTRY else ENTRY, notice.build())
     }
 }

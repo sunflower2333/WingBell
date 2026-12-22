@@ -219,9 +219,15 @@ components:
         body: {type: string, description: Markdown up to 16384 UTF-8 bytes}
         channel: {type: string, default: general, description: Session name shared by its messages. Maximum 96 UTF-8 bytes.}
         display: {type: string, enum: [live, done, alert, question], description: Optional Android presentation. Omit for ordinary messages.}
-        task_id: {type: string, description: Required for live and done. Optional for a question blocking an active task. Stable within a session. Maximum 128 UTF-8 bytes.}
+        task_id: {type: string, description: Required for live and done. Optional on alerts and questions for active tasks. Stable within a session. Maximum 128 UTF-8 bytes.}
+        choices:
+          type: array
+          description: Optional quick replies for a question. Free text remains available.
+          maxItems: 2
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 16}
         progress: {type: integer, minimum: 0, maximum: 100, description: Percentage for live events}
         priority: {type: string, enum: [normal, high, urgent], default: normal}
         device_id: {type: string, description: Defaults to all currently paired devices}
-        ttl_seconds: {type: integer, minimum: 1, maximum: 2592000, description: Defaults to 900 for live or a blocking question and 604800 otherwise}
+        ttl_seconds: {type: integer, minimum: 1, maximum: 2592000, description: Defaults to 900 for active tasks and 604800 otherwise}
         idempotency_key: {type: string, description: Stable per-agent event ID, max 128 bytes}

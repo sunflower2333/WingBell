@@ -74,7 +74,11 @@ func TestLiveTaskAndPrivateReply(t *testing.T) {
 	d := f.phone()
 	other := f.phone()
 	send := func(display, task string, progress int) int64 {
-		input, err := json.Marshal(Send{Title: "Build", Body: "Building", Display: display, Task: task, Device: d.ID, Progress: progress})
+		msg := Send{Title: "Build", Body: "Building", Display: display, Task: task, Device: d.ID, Progress: progress}
+		if display == "question" {
+			msg.Choices = []string{"Unit tests", "All tests"}
+		}
+		input, err := json.Marshal(msg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,11 +107,18 @@ func TestLiveTaskAndPrivateReply(t *testing.T) {
 	f.call("POST", "/v1/messages", first, `{"title":"Task","body":"test","display":"live"}`, 400)
 	f.call("POST", "/v1/messages", first, `{"title":"Task","body":"test","display":"live","task_id":"one","progress":101}`, 400)
 	f.call("POST", "/v1/reply", d.Token, fmt.Sprintf(`{"id":%d,"text":"no"}`, done), 409)
+	f.call("POST", "/v1/messages", first, `{"title":"T","body":"B","display":"alert","choices":["yes"]}`, 400)
+	f.call("POST", "/v1/messages", first, `{"title":"T","body":"B","display":"question","choices":["a","b","c"]}`, 400)
+	f.call("POST", "/v1/messages", first, `{"title":"T","body":"B","display":"question","choices":["a"," a "]}`, 400)
 	send("live", "build-43", 45)
+	send("alert", "build-43", 0)
 	id := send("question", "build-43", 0)
 	waiting, err := f.b.inbox(d.ID, done)
 	if err != nil || len(waiting) != 1 || waiting[0].ID != id || waiting[0].Task != "build-43" || waiting[0].TTL != 900 {
 		t.Fatal("blocking question must replace the running snapshot")
+	}
+	if len(waiting[0].Choices) != 2 || waiting[0].Choices[1] != "All tests" {
+		t.Fatal("missing suggested replies")
 	}
 	answer := fmt.Sprintf(`{"id":%d,"text":"run tests"}`, id)
 	f.call("POST", "/v1/reply", other.Token, answer, 409)

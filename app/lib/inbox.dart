@@ -242,7 +242,13 @@ class Inbox extends ChangeNotifier {
 
   // Keep an already-visible task up to date while this process remains alive.
   void background() {
-    final live = items.any((m) => m['display'] == 'live' && m['expires'] > now);
+    final live = items.any(
+      (m) =>
+          m['task_id'] != null &&
+          m['display'] != 'done' &&
+          m['answered'] != true &&
+          m['expires'] > now,
+    );
     if (!Platform.isAndroid || !live) {
       pause();
       return;

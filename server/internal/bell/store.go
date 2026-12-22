@@ -113,16 +113,17 @@ func (b *Bell) pair(p Pair) (Session, error) {
 }
 
 type Send struct {
-	Display  string `json:"display,omitempty" jsonschema:"Optional Android presentation: live for an active user task, done to finish it, alert for a banner, question for a reply."`
-	Task     string `json:"task_id,omitempty" jsonschema:"Stable ID within this session. Required for live and done. Set on a question only when the active task is waiting for input."`
-	Progress int    `json:"progress,omitempty" jsonschema:"Completion percentage from 0 to 100 for live updates."`
-	Title    string `json:"title" jsonschema:"Notification title"`
-	Body     string `json:"body" jsonschema:"Markdown body without secrets"`
-	Channel  string `json:"channel,omitempty" jsonschema:"Session name. Reuse for all messages in this conversation."`
-	Priority string `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
-	Device   string `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all paired devices."`
-	Nonce    string `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
-	TTL      int64  `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
+	Display  string   `json:"display,omitempty" jsonschema:"Optional Android presentation: live for an active user task, done to finish it, alert for a banner, question for a reply."`
+	Task     string   `json:"task_id,omitempty" jsonschema:"Stable ID within this session. Required for live and done. Optional for alerts and questions during a time-sensitive active task."`
+	Choices  []string `json:"choices,omitempty" jsonschema:"Up to two short suggested replies to a question. Free text remains available."`
+	Progress int      `json:"progress,omitempty" jsonschema:"Completion percentage from 0 to 100 for live updates."`
+	Title    string   `json:"title" jsonschema:"Notification title"`
+	Body     string   `json:"body" jsonschema:"Markdown body without secrets"`
+	Channel  string   `json:"channel,omitempty" jsonschema:"Session name. Reuse for all messages in this conversation."`
+	Priority string   `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
+	Device   string   `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all paired devices."`
+	Nonce    string   `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
+	TTL      int64    `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
 }
 type Message struct {
 	ID      int64 `json:"id"`
@@ -169,16 +170,26 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 		if strings.TrimSpace(s.Task) == "" || len(s.Task) > 128 {
 			return out, errors.New("missing or invalid task ID")
 		}
-	case "question":
+	case "question", "alert":
 		if s.Task != "" && (strings.TrimSpace(s.Task) == "" || len(s.Task) > 128) {
 			return out, errors.New("invalid task ID")
 		}
-	case "", "alert":
+	case "":
 		if s.Task != "" {
 			return out, errors.New("unexpected task ID")
 		}
 	default:
 		return out, errors.New("invalid display")
+	}
+	if len(s.Choices) > 2 || (len(s.Choices) > 0 && s.Display != "question") {
+		return out, errors.New("invalid reply choices")
+	}
+	for i, choice := range s.Choices {
+		choice = strings.TrimSpace(choice)
+		if choice == "" || utf8.RuneCountInString(choice) > 16 || strings.ContainsAny(choice, "\r\n\t") || (i == 1 && choice == s.Choices[0]) {
+			return out, errors.New("invalid reply label")
+		}
+		s.Choices[i] = choice
 	}
 	if s.Progress < 0 || s.Progress > 100 || (s.Display != "live" && s.Progress != 0) {
 		return out, errors.New("invalid progress")
@@ -193,7 +204,7 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 	}
 	if s.TTL == 0 {
 		s.TTL = 604800
-		if s.Display == "live" || (s.Display == "question" && s.Task != "") {
+		if s.Task != "" && s.Display != "done" {
 			s.TTL = 900
 		}
 	}
@@ -244,7 +255,7 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 		_, err = tx.Exec(`UPDATE deliveries SET state='superseded'
  WHERE state NOT IN ('read','received','superseded') AND (?='' OR device=?)
  AND msg IN (SELECT id FROM messages WHERE agent=? AND id<? AND expires>?
- AND json_extract(spec,'$.display') IN ('live','question') AND json_extract(spec,'$.task_id')=?
+ AND json_extract(spec,'$.display') IN ('live','question','alert') AND json_extract(spec,'$.task_id')=?
  AND json_extract(spec,'$.channel')=?)`,
 			s.Device, s.Device, agent, out.ID, stamp, s.Task, s.Channel)
 		if err != nil {

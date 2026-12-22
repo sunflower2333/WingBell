@@ -31,6 +31,10 @@ Scan the one-use QR in the app or enter the HTTPS origin and code manually withi
 
 ## Android Live Updates
 
+For an active task, send `display: alert` with its `task_id` to request a promoted status and a banner. A one-time alert without a task ID uses the regular notification channel. End the ongoing task with `display: done`. System settings and the device determine banner visibility.
+
+For `display: question`, expand the conversation in the Android notification shade. Tap Reply to type a response in the notification itself, or tap one of up to two optional reply buttons to submit that answer. The buttons are hidden when notification previews are private. Tapping the message body opens the in-app composer instead. For a blocking task, Android can also show an ongoing status independently of the reply controls. The app clears both notices on completion.
+
 Use `channel` as a session name. Sessions and their messages are ordered newest first. The phone can remove an item locally without resetting its sync cursor or deleting another device's history. Swipe from the left edge to switch sessions. Search applies to the current session.
 
 The Android client renders new events received during sync. Android 16 and later may promote a live task to the status bar. Earlier versions use a progress notification. Banners and inline replies use a separate high-importance channel. The system and user settings determine their presentation. A reply is queued locally if the app is offline and retried on resume. Keep the client connected for immediate updates. An active task can keep the socket open for up to 15 minutes after leaving the app, subject to process and power restrictions. A stopped process cannot receive WebSocket events. Vendor push is separate.

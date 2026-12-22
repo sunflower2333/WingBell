@@ -39,6 +39,8 @@ class LiveBridge {
       'text': hide ? '打开 WingBell 查看详情' : m['body'],
       'display': kind,
       'activeTask': m['task_id'] != null,
+      if (!hide && kind == 'question' && m['choices'] != null)
+        'choices': m['choices'],
       'progress': progress,
       'expires': expires,
     };
@@ -128,7 +130,8 @@ class _LivePreviewState extends State<LivePreview> with WidgetsBindingObserver {
         'title': title,
         'text': body,
         'display': kind,
-        'activeTask': kind == 'question',
+        'activeTask': delayed,
+        if (kind == 'question') 'choices': ['单元测试', '全部测试'],
         'progress': progress,
         'expires':
             DateTime.now().millisecondsSinceEpoch ~/ 1000 +
@@ -175,9 +178,9 @@ class _LivePreviewState extends State<LivePreview> with WidgetsBindingObserver {
         advance();
       }
     } else if (kind == 'question') {
-      await post(kind, '构建演示 · 等待确认', '构建已暂停。下一步要运行哪些测试？展开通知，点「回复」输入内容。');
+      await post(kind, '构建演示 · 等待确认', '下一步运行哪些测试？可直接选择，也可以点「回复」输入内容。');
     } else {
-      await post(kind, '构建完成', 'Android 测试包已准备好，可以开始体验。');
+      await post(kind, '构建演示 · 校验中', '正在校验 Android 安装包，请留意任务进度。');
     }
     await Future<void>.delayed(const Duration(milliseconds: 800));
     if (mounted) await refresh();
@@ -254,13 +257,13 @@ class _LivePreviewState extends State<LivePreview> with WidgetsBindingObserver {
                 'alert',
                 Icons.notifications_active_outlined,
                 '弹出提醒',
-                '返回桌面后查看系统横幅',
+                '模拟安装包校验，查看流体云与系统横幅',
               ),
               (
                 'question',
                 Icons.quickreply_outlined,
                 '快捷回复',
-                '返回桌面后展开通知，点「回复」输入内容',
+                '下拉通知栏并展开问题，选择答案或点「回复」输入',
               ),
             ])
               Card.filled(

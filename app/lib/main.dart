@@ -41,7 +41,11 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
     final inbox = preview ? null : box;
     Json? question;
     if (preview) {
-      question = {'title': '构建演示 · 等待确认', 'body': '构建已暂停。下一步要运行哪些测试？'};
+      question = {
+        'title': '构建演示 · 等待确认',
+        'body': '构建已暂停。下一步要运行哪些测试？',
+        'choices': ['单元测试', '全部测试'],
+      };
     } else if (inbox != null &&
         !inbox.closed &&
         !inbox.revoked &&
@@ -1226,6 +1230,25 @@ class _ReplyFormState extends State<ReplyForm> {
             : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (widget.message['choices'] is List)
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final String label in widget.message['choices'])
+                        ActionChip(
+                          label: Text(label),
+                          onPressed:
+                              busy
+                                  ? null
+                                  : () {
+                                    text.text = label;
+                                    text.selection = TextSelection.collapsed(
+                                      offset: label.length,
+                                    );
+                                  },
+                        ),
+                    ],
+                  ),
                 TextField(
                   controller: text,
                   autofocus: widget.autofocus,

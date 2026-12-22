@@ -117,6 +117,28 @@ void main() {
     final live = LiveBridge.payload('device', m, true, 100)!;
     expect(live.toString(), isNot(contains('secret')));
     expect(live['progress'], 24);
+    final question = {
+      ...m,
+      'display': 'question',
+      'choices': ['One', 'Two'],
+    };
+    expect(
+      LiveBridge.payload('device', question, true, 100)!.containsKey('choices'),
+      isFalse,
+    );
+    expect(LiveBridge.payload('device', question, false, 100)!['choices'], [
+      'One',
+      'Two',
+    ]);
+    expect(
+      LiveBridge.payload(
+        'device',
+        {...m, 'display': 'alert'},
+        false,
+        100,
+      )!['activeTask'],
+      isTrue,
+    );
     expect(
       LiveBridge.payload(
         'device',
