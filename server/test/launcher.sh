@@ -36,6 +36,17 @@ EOF
 chmod 700 "$WINGBELL_UPDATE_DIR/active"
 cp "$bin" "$WINGBELL_UPDATE_DIR/pending"
 start
+# The worker can answer /health before the supervisor has processed its
+# readiness byte. Check the committed executable independently of HTTP.
+for attempt in {1..50}; do
+  if [[ ! -e "$WINGBELL_UPDATE_DIR/pending" ]]; then break; fi
+  sleep .1
+done
+if [[ -e "$WINGBELL_UPDATE_DIR/pending" ]]; then
+  echo "The supervisor did not activate the staged release"
+  grep -E 'Updated worker failed|Update failed version check' "$tmp/log" || true
+  exit 1
+fi
 cmp "$bin" "$WINGBELL_UPDATE_DIR/active"
 code=$(sed -n 's/.*(10 minutes): //p' "$tmp/log")
 token=$(curl -fs "http://$WINGBELL_LISTEN/v1/pair" -H 'Content-Type: application/json' \
