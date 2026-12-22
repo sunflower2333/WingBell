@@ -17,3 +17,4 @@
 /server/wingbell
 /server/wingbell.exe
 /app/android/app/libs/*.aar
+/app/android/.kotlin/

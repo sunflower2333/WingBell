@@ -29,6 +29,12 @@ WINGBELL_DB="$HOME/wingbell.db" ./wingbell pair https://push.example.com
 
 Scan the one-use QR in the app or enter the HTTPS origin and code manually within ten minutes. Check the host before confirming. Use `wingbell devices` and `wingbell revoke DEVICE_ID` against the same database to manage devices. For recovery after reboot run `wingbell serve` under a process supervisor. Back up SQLite with its online backup API or stop the service before copying.
 
+## Android Live Updates
+
+Use `channel` as a session name. Sessions and their messages are ordered newest first. The phone can remove an item locally without resetting its sync cursor or deleting another device's history. Swipe from the left edge to switch sessions. Search applies to the current session.
+
+The Android client renders new events received during sync. Android 16 and later may promote a live task to the status bar. Earlier versions use a progress notification. Banners and inline replies use a separate high-importance channel. The system and user settings determine their presentation. A reply is queued locally if the app is offline and retried on resume. Keep the client connected for immediate updates. An active task can keep the socket open for up to 15 minutes after leaving the app, subject to process and power restrictions. A stopped process cannot receive WebSocket events. Vendor push is separate.
+
 ## Push channels
 
 A build without client credentials still supports pairing, foreground sync, notification history and receipts. Automatic routing requires both a working device registration and a configured server provider. The unconfigured app cannot guarantee background or lock-screen notifications. Keep server credentials outside the app. Configure only the client settings enabled for the signed app ID `life.kancy.wingbell` in [config.example.json](../app/config.example.json). Use that JSON as the Actions secret `WINGBELL_CLIENT_JSON` or supply `--dart-define-from-file=client.json`. All client fields are extractable from the binary.
@@ -41,6 +47,21 @@ A build without client credentials still supports pairing, foreground sync, noti
 | Huawei | HUAWEI_APP_ID | WINGBELL_HUAWEI_ID, WINGBELL_HUAWEI_SECRET |
 | Honor | HONOR_APP_ID | WINGBELL_HONOR_ID, WINGBELL_HONOR_CLIENT_ID, WINGBELL_HONOR_SECRET |
 | Firebase | FIREBASE_PROJECT_ID, FIREBASE_SENDER_ID and platform-specific APP_ID and API_KEY | WINGBELL_FCM_CREDENTIALS points to a service-account JSON file on disk |
+
+The server reads optional credentials from environment variables at startup. To use pre-issued credentials instead of automatic token exchange, supply the following raw values without an authorization prefix. Rotate expiring tokens externally and restart the service. A direct token takes precedence over the matching automatic credentials. Leave all variables for an unused provider unset.
+
+| Provider | Server variables for direct authentication |
+| --- | --- |
+| OPPO | `WINGBELL_OPPO_AUTH_TOKEN` |
+| Xiaomi | `WINGBELL_MI_SECRET` (server key) |
+| vivo | `WINGBELL_VIVO_ID`, `WINGBELL_VIVO_AUTH_TOKEN` |
+| Huawei | `WINGBELL_HUAWEI_ID`, `WINGBELL_HUAWEI_ACCESS_TOKEN` |
+| Honor | `WINGBELL_HONOR_ID`, `WINGBELL_HONOR_ACCESS_TOKEN` |
+| Firebase | `WINGBELL_FCM_PROJECT_ID`, `WINGBELL_FCM_ACCESS_TOKEN` |
+
+For automatic Firebase token exchange, `WINGBELL_FCM_CREDENTIALS_JSON` accepts the service account JSON itself and takes precedence over the file path. Never set backend credentials in the mobile build. Device registration tokens come from the phone SDKs.
+
+For mobile builds, set individual client variables named in `app/config.example.json` as GitHub Actions secrets or in the local build environment. From `app`, run `dart tool/client_settings.dart` then `flutter build apk --dart-define-from-file=client.json`. Explicit SDK variables override the legacy `WINGBELL_CLIENT_JSON`. Only allowlisted client values enter the APK. To install alongside a differently signed build for local UI tests, run `./gradlew -PwingbellPreview=true :app:assembleRelease` from `app/android`. The preview package suffix changes vendor registration eligibility.
 
 Use mainland OEM credentials for the included mainland endpoints. Register channels and approve categories with each provider where required. Android notification channels are `wingbell_normal`, `wingbell_high` and `wingbell_urgent`. Allow notifications and check the registered routes under device settings. Firmware, signatures and vendor eligibility affect registration. For iOS enable Push Notifications, configure APNs in Firebase, select the correct entitlement environment and sign the app with a matching provisioning profile. The CI iOS artifact is an unsigned device build. CI uses a test signing key for Android by default. Different keys require uninstalling and pairing again. Use a stable signing key for provider testing.
 

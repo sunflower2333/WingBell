@@ -9,8 +9,27 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var live: LiveNotifications? = null
+
+    override fun onStart() {
+        super.onStart()
+        live?.onVisible()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        live?.onHidden()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        live?.detach()
+        live = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        live = LiveNotifications(this, engine.dartExecutor.binaryMessenger)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notifications = getSystemService(NotificationManager::class.java)
             for (level in listOf("normal", "high", "urgent")) {

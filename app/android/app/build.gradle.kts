@@ -33,6 +33,9 @@ android {
     defaultConfig {
 
         applicationId = "life.kancy.wingbell"
+        val preview = providers.gradleProperty("wingbellPreview").orNull == "true"
+        if (preview) applicationIdSuffix = ".preview"
+        manifestPlaceholders["wingbellLabel"] = if (preview) "WingBell Live" else "WingBell"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 23

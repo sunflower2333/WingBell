@@ -86,11 +86,7 @@ func shorten(s string, n int) string {
 	return string(chars)
 }
 func number(i int64) string { return strconv.FormatInt(i, 10) }
-func fcm(path string) (Provider, error) {
-	raw, e := os.ReadFile(path)
-	if e != nil {
-		return nil, errors.New("cannot open Firebase service account")
-	}
+func fcm(raw []byte) (Provider, error) {
 	var sa struct {
 		Project string `json:"project_id"`
 	}
@@ -154,12 +150,15 @@ func (c *credential) get(ctx context.Context, endpoint string, data any, field s
 	c.until = now() + 1800
 	return c.value
 }
-func oppo(key, master, configuredChannel string) Provider {
+func oppo(key, master, configuredChannel, staticToken string) Provider {
 	const base = "https://api.push.oppomobile.com/server/v1/"
 	var auth credential
 	return func(ctx context.Context, t string, n Notice) Result {
-		stamp := number(time.Now().UnixMilli())
-		token := auth.get(ctx, base+"auth", url.Values{"app_key": {key}, "timestamp": {stamp}, "sign": {hash(key + stamp + master)}}, "auth_token")
+		token := staticToken
+		if token == "" {
+			stamp := number(time.Now().UnixMilli())
+			token = auth.get(ctx, base+"auth", url.Values{"app_key": {key}, "timestamp": {stamp}, "sign": {hash(key + stamp + master)}}, "auth_token")
+		}
 		if token == "" {
 			return Retry
 		}
@@ -177,13 +176,16 @@ func oppo(key, master, configuredChannel string) Provider {
 	}
 }
 
-func vivo(appID int64, key, secret string) Provider {
+func vivo(appID int64, key, secret, staticToken string) Provider {
 	const base = "https://api-push.vivo.com.cn"
 	var auth credential
 	return func(ctx context.Context, t string, n Notice) Result {
-		stamp := time.Now().UnixMilli()
-		sign := fmt.Sprintf("%x", md5.Sum([]byte(number(appID)+key+number(stamp)+secret)))
-		token := auth.get(ctx, base+"/message/auth", object{"appId": appID, "appKey": key, "timestamp": stamp, "sign": sign}, "authToken")
+		token := staticToken
+		if token == "" {
+			stamp := time.Now().UnixMilli()
+			sign := fmt.Sprintf("%x", md5.Sum([]byte(number(appID)+key+number(stamp)+secret)))
+			token = auth.get(ctx, base+"/message/auth", object{"appId": appID, "appKey": key, "timestamp": stamp, "sign": sign}, "authToken")
+		}
 		if token == "" {
 			return Retry
 		}
@@ -197,7 +199,7 @@ func vivo(appID int64, key, secret string) Provider {
 		return state
 	}
 }
-func hms(honor bool, appID, id, secret string) Provider {
+func hms(honor bool, appID, id, secret, staticToken string) Provider {
 	var auth credential
 	authURL := "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
 	endpoint := "https://push-api.cloud.huawei.com/v1/" + url.PathEscape(appID) + "/messages:send"
@@ -206,7 +208,10 @@ func hms(honor bool, appID, id, secret string) Provider {
 		endpoint = "https://push-api.cloud.honor.com/api/v1/" + url.PathEscape(appID) + "/sendMessage"
 	}
 	return func(ctx context.Context, t string, n Notice) Result {
-		token := auth.get(ctx, authURL, url.Values{"client_id": {id}, "client_secret": {secret}, "grant_type": {"client_credentials"}}, "access_token")
+		token := staticToken
+		if token == "" {
+			token = auth.get(ctx, authURL, url.Values{"client_id": {id}, "client_secret": {secret}, "grant_type": {"client_credentials"}}, "access_token")
+		}
 		if token == "" {
 			return Retry
 		}
@@ -234,8 +239,28 @@ func hms(honor bool, appID, id, secret string) Provider {
 func Providers() (map[string]Provider, error) {
 	out := map[string]Provider{}
 	env := func(k string) string { return os.Getenv("WINGBELL_" + k) }
-	if path := env("FCM_CREDENTIALS"); path != "" {
-		p, err := fcm(path)
+	for _, name := range []string{"MI_SECRET", "OPPO_AUTH_TOKEN", "VIVO_AUTH_TOKEN", "HUAWEI_ACCESS_TOKEN", "HONOR_ACCESS_TOKEN", "FCM_ACCESS_TOKEN"} {
+		if strings.ContainsAny(env(name), " \t\r\n") {
+			return nil, fmt.Errorf("invalid WINGBELL_%s", name)
+		}
+	}
+	if token := env("FCM_ACCESS_TOKEN"); token != "" {
+		project := env("FCM_PROJECT_ID")
+		if project == "" {
+			return nil, errors.New("WINGBELL_FCM_PROJECT_ID is required with WINGBELL_FCM_ACCESS_TOKEN")
+		}
+		endpoint := "https://fcm.googleapis.com/v1/projects/" + url.PathEscape(project) + "/messages:send"
+		out["fcm"] = firebaseSender(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}), endpoint)
+	} else if env("FCM_CREDENTIALS_JSON") != "" || env("FCM_CREDENTIALS") != "" {
+		raw := []byte(env("FCM_CREDENTIALS_JSON"))
+		if len(raw) == 0 {
+			var err error
+			raw, err = os.ReadFile(env("FCM_CREDENTIALS"))
+			if err != nil {
+				return nil, errors.New("cannot open Firebase service account")
+			}
+		}
+		p, err := fcm(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -244,32 +269,42 @@ func Providers() (map[string]Provider, error) {
 	if key := env("MI_SECRET"); key != "" {
 		out["xiaomi"] = xiaomi(key, env("MI_CHANNEL"))
 	}
-	for _, group := range [][]string{{"OPPO_KEY", "OPPO_MASTER"}, {"VIVO_ID", "VIVO_KEY", "VIVO_SECRET"}, {"HUAWEI_ID", "HUAWEI_SECRET"}, {"HONOR_ID", "HONOR_CLIENT_ID", "HONOR_SECRET"}} {
-		count := 0
-		for _, k := range group {
-			if env(k) != "" {
-				count++
-			}
+	for _, group := range [][]string{
+		{"VIVO_ID", "VIVO_AUTH_TOKEN", "VIVO_KEY", "VIVO_SECRET"},
+		{"HUAWEI_ID", "HUAWEI_ACCESS_TOKEN", "HUAWEI_SECRET"},
+		{"HONOR_ID", "HONOR_ACCESS_TOKEN", "HONOR_CLIENT_ID", "HONOR_SECRET"},
+	} {
+		id, token := env(group[0]), env(group[1])
+		anySet, complete := id != "" || token != "", true
+		for _, k := range group[2:] {
+			anySet = anySet || env(k) != ""
+			complete = complete && env(k) != ""
 		}
-		if count > 0 && count < len(group) {
-			return nil, fmt.Errorf("incomplete configuration for %s", group[0])
+		if anySet && (id == "" || (token == "" && !complete)) {
+			return nil, fmt.Errorf("incomplete configuration for WINGBELL_%s", group[0])
 		}
 	}
-	if key := env("OPPO_KEY"); key != "" {
-		out["oppo"] = oppo(key, env("OPPO_MASTER"), env("OPPO_CHANNEL"))
+	key, master, token := env("OPPO_KEY"), env("OPPO_MASTER"), env("OPPO_AUTH_TOKEN")
+	if token != "" {
+		out["oppo"] = oppo("", "", env("OPPO_CHANNEL"), token)
+	} else if key != "" || master != "" {
+		if key == "" || master == "" {
+			return nil, errors.New("incomplete configuration for OPPO_KEY")
+		}
+		out["oppo"] = oppo(key, master, env("OPPO_CHANNEL"), "")
 	}
 	if id := env("VIVO_ID"); id != "" {
 		v, e := strconv.ParseInt(id, 10, 64)
 		if e != nil || v <= 0 {
 			return nil, errors.New("invalid vivo app ID")
 		}
-		out["vivo"] = vivo(v, env("VIVO_KEY"), env("VIVO_SECRET"))
+		out["vivo"] = vivo(v, env("VIVO_KEY"), env("VIVO_SECRET"), env("VIVO_AUTH_TOKEN"))
 	}
 	if id := env("HUAWEI_ID"); id != "" {
-		out["huawei"] = hms(false, id, id, env("HUAWEI_SECRET"))
+		out["huawei"] = hms(false, id, id, env("HUAWEI_SECRET"), env("HUAWEI_ACCESS_TOKEN"))
 	}
 	if id := env("HONOR_ID"); id != "" {
-		out["honor"] = hms(true, id, env("HONOR_CLIENT_ID"), env("HONOR_SECRET"))
+		out["honor"] = hms(true, id, env("HONOR_CLIENT_ID"), env("HONOR_SECRET"), env("HONOR_ACCESS_TOKEN"))
 	}
 	return out, nil
 }

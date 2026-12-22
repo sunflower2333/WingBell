@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
+import 'live.dart';
 import 'push.dart';
 
 typedef Json = Map<String, dynamic>;
@@ -64,7 +65,8 @@ int get now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 class Inbox extends ChangeNotifier {
   final String id;
   final Api api;
-  final File file;
+  final File? file;
+  bool get demo => file == null;
   late final PushBridge push;
   final List<Json> items = [];
   final _pending = <int, String>{};
@@ -75,6 +77,8 @@ class Inbox extends ChangeNotifier {
       closed = false,
       revoked = false;
   bool _syncing = false, _repeat = false, _registering = false, _dirty = false;
+  bool _flushing = false, _moreReplies = false;
+  Timer? _backgroundLimit;
   List<String> routes = [];
   WebSocket? _socket;
   Timer? _retry, _refresh;
@@ -82,6 +86,42 @@ class Inbox extends ChangeNotifier {
   Future<void> _writing = Future.value();
   Inbox(this.id, this.api, this.file) {
     push = PushBridge(sync, configure);
+  }
+
+  factory Inbox.preview() {
+    final box = Inbox('preview', Api(Uri.https('preview.invalid')), null);
+    final ts = now;
+    void add(
+      String session,
+      int minutes,
+      String title,
+      String body, {
+      bool read = false,
+      String? display,
+      int? progress,
+    }) {
+      box.items.add({
+        'id': 20 - box.items.length,
+        'created': ts - 60 * minutes,
+        'expires': ts + 3600,
+        'channel': session,
+        'title': title,
+        'body': body,
+        'read': read,
+        'priority': 'normal',
+        if (display != null) 'display': display,
+        if (progress != null) 'progress': progress,
+      });
+    }
+
+    add('APK 构建', 1, '测试包已生成', 'Android 安装包已准备好，下一步可以在手机上验证通知。');
+    add('FA 进度', 4, '复核数据中', '正在检查今天的变动记录。', display: 'live', progress: 68);
+    add('APK 构建', 8, '自动测试已通过', '消息同步、通知权限和快捷回复测试完成。', read: true);
+    add('APK 构建', 27, '开始构建', '正在准备 Android 依赖与签名配置。', read: true);
+    add('FA 进度', 73, '已收到新数据', '正在整理数据，稍后开始复核。', read: true);
+    add('FA 进度', 1480, '昨日汇总', '检查完成，所有记录均已归档。', read: true);
+    add('APK 构建', 1550, '构建计划', '先运行自动测试，再生成测试包。', read: true);
+    return box;
   }
 
   static Future<Inbox?> restore() async {
@@ -96,9 +136,10 @@ class Inbox extends ChangeNotifier {
       Api(serverUri(s['url']), s['token']),
       File('${dir.path}/$id.json'),
     );
-    if (await box.file.exists()) {
+    final cacheFile = box.file!;
+    if (await cacheFile.exists()) {
       try {
-        final cache = jsonDecode(await box.file.readAsString());
+        final cache = jsonDecode(await cacheFile.readAsString());
         box.private = cache['private'] != false;
         box.cursor = cache['cursor'];
         box.items.addAll((cache['items'] as List).cast<Json>());
@@ -150,7 +191,8 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> _save() {
-    if (closed) return Future.value();
+    final file = this.file;
+    if (closed || file == null) return Future.value();
     final encoded = jsonEncode({
       'items': items,
       'cursor': cursor,
@@ -179,6 +221,13 @@ class Inbox extends ChangeNotifier {
   }
 
   void start({bool first = false}) {
+    _backgroundLimit?.cancel();
+    if (Platform.isAndroid && !closed && !revoked) {
+      LiveBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'replyReady') await _flushReplies();
+      });
+      _flushReplies();
+    }
     if (closed || revoked || active) return;
     active = true;
     _connect(++_generation);
@@ -186,11 +235,75 @@ class Inbox extends ChangeNotifier {
     push.register(prompt: first);
     _refresh = Timer.periodic(const Duration(minutes: 1), (_) {
       sync();
+      if (Platform.isAndroid) _flushReplies();
       if (_dirty) configure();
     });
   }
 
+  // Keep an already-visible task up to date while this process remains alive.
+  void background() {
+    final live = items.any((m) => m['display'] == 'live' && m['expires'] > now);
+    if (!Platform.isAndroid || !live) {
+      pause();
+      return;
+    }
+    _backgroundLimit?.cancel();
+    _backgroundLimit = Timer(const Duration(minutes: 15), pause);
+  }
+
+  Future<void> reply(int message, String text) async {
+    await api.call('POST', '/v1/reply', {'id': message, 'text': text.trim()});
+    if (closed) return;
+    for (final m in items) {
+      if (m['id'] == message) {
+        m['answered'] = true;
+        m['read'] = true;
+      }
+    }
+    _update();
+    await _save();
+  }
+
+  Future<void> _flushReplies() async {
+    if (closed || revoked) return;
+    if (_flushing) {
+      _moreReplies = true;
+      return;
+    }
+    _flushing = true;
+    try {
+      do {
+        _moreReplies = false;
+        final entries = await LiveBridge.channel.invokeListMethod(
+          'pending',
+          id,
+        );
+        for (final entry in entries ?? const []) {
+          if (closed || revoked) return;
+          var sent = true;
+          try {
+            await reply(entry['id'], entry['text']);
+          } on ApiError catch (e) {
+            if (![400, 404, 409, 410].contains(e.status)) rethrow;
+            sent = false;
+          }
+          if (closed) return;
+          await LiveBridge.channel.invokeMethod<void>('resolve', {
+            'key': entry['key'],
+            'sent': sent,
+          });
+        }
+      } while (_moreReplies && !closed);
+    } on Object catch (e) {
+      // The receiver retains the reply until the device can reach the server.
+      _checkError(e);
+    } finally {
+      _flushing = false;
+    }
+  }
+
   void pause() {
+    _backgroundLimit?.cancel();
     active = false;
     online = false;
     ++_generation;
@@ -253,7 +366,7 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> sync() async {
-    if (closed || revoked) return;
+    if (closed || revoked || demo) return;
     if (_syncing) {
       _repeat = true;
       return;
@@ -265,10 +378,19 @@ class Inbox extends ChangeNotifier {
         _prune();
         final List events = await api.call('GET', '/v1/messages?after=$cursor');
         if (closed) return;
+        final fresh = <Json>[];
         for (final Json m in events) {
           final int next = m['id'];
           if (next <= cursor) continue;
+          if (m['task_id'] != null) {
+            items.removeWhere(
+              (old) =>
+                  old['channel'] == m['channel'] &&
+                  old['task_id'] == m['task_id'],
+            );
+          }
           items.insert(0, m);
+          fresh.add(m);
           cursor = next;
           _pending[next] = 'received';
         }
@@ -277,6 +399,9 @@ class Inbox extends ChangeNotifier {
         _update();
         if (events.isNotEmpty || _pending.isNotEmpty) {
           await _save();
+          if (!closed && fresh.isNotEmpty) {
+            await LiveBridge.showBatch(id, fresh, private);
+          }
           for (final state in ['received', 'read']) {
             while (!closed) {
               final ids =
@@ -310,18 +435,78 @@ class Inbox extends ChangeNotifier {
     _save();
   }
 
+  // Retain the sync cursor and pending receipts to prevent redelivery.
+  Future<List<Json>> removeLocal(Set<int> ids) async {
+    if (closed) return [];
+    final removed = items.where((m) => ids.contains(m['id'])).toList();
+    if (removed.isEmpty) return [];
+    items.removeWhere((m) => ids.contains(m['id']));
+    _update();
+    try {
+      await _save();
+    } on FileSystemException {
+      _insertLocal(removed);
+      rethrow;
+    }
+    if (!demo && Platform.isAndroid) {
+      for (final m in removed) {
+        if (m['display'] == null) continue;
+        final tag = LiveBridge.tag(id, m);
+        if (items.any((row) => LiveBridge.tag(id, row) == tag)) continue;
+        try {
+          await LiveBridge.channel.invokeMethod<void>('cancel', tag);
+        } on Exception {
+          // Local deletion is durable even if Android is unavailable.
+        }
+      }
+    }
+    return removed;
+  }
+
+  List<Json> _insertLocal(List<Json> messages) {
+    if (closed) return [];
+    final tags = items.map((m) => LiveBridge.tag(id, m)).toSet();
+    final restored =
+        messages
+            .where((m) => m['expires'] > now && tags.add(LiveBridge.tag(id, m)))
+            .toList();
+    items.addAll(restored);
+    items.sort((a, b) => (b['id'] as int).compareTo(a['id']));
+    _prune();
+    _update();
+    return restored.where(items.contains).toList();
+  }
+
+  Future<int> restoreLocal(List<Json> messages) async {
+    final restored = _insertLocal(messages);
+    if (restored.isEmpty) return 0;
+    try {
+      await _save();
+    } on FileSystemException {
+      items.removeWhere(restored.contains);
+      _update();
+      rethrow;
+    }
+    return restored.length;
+  }
+
   Future<void> unlink() async {
     if (!revoked) await api.call('DELETE', '/v1/device');
+    if (Platform.isAndroid) {
+      await LiveBridge.channel.invokeMethod<void>('clear');
+    }
     dispose();
     await storage.delete(key: 'session');
     await _writing;
-    if (await file.exists()) await file.delete();
+    final cacheFile = file;
+    if (cacheFile != null && await cacheFile.exists()) await cacheFile.delete();
   }
 
   @override
   void dispose() {
     if (closed) return;
     closed = true;
+    if (Platform.isAndroid) LiveBridge.channel.setMethodCallHandler(null);
     pause();
     push.dispose();
     api.close();

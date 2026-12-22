@@ -63,13 +63,22 @@ jobs:
           flutter test --no-pub
       - name: Write client settings
         env:
-          SETTINGS: ${{ secrets.WINGBELL_CLIENT_JSON }}
-        run: |
-          if [ -n "$SETTINGS" ]; then
-            printf '%s' "$SETTINGS" > client.json
-          else
-            cp config.example.json client.json
-          fi
+          WINGBELL_CLIENT_JSON: ${{ secrets.WINGBELL_CLIENT_JSON }}
+          OPPO_APP_KEY: ${{ secrets.OPPO_APP_KEY }}
+          OPPO_CLIENT_SECRET: ${{ secrets.OPPO_CLIENT_SECRET }}
+          MI_APP_ID: ${{ secrets.MI_APP_ID }}
+          MI_APP_KEY: ${{ secrets.MI_APP_KEY }}
+          VIVO_APP_ID: ${{ secrets.VIVO_APP_ID }}
+          VIVO_APP_KEY: ${{ secrets.VIVO_APP_KEY }}
+          HUAWEI_APP_ID: ${{ secrets.HUAWEI_APP_ID }}
+          HONOR_APP_ID: ${{ secrets.HONOR_APP_ID }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_SENDER_ID: ${{ secrets.FIREBASE_SENDER_ID }}
+          FIREBASE_ANDROID_APP_ID: ${{ secrets.FIREBASE_ANDROID_APP_ID }}
+          FIREBASE_ANDROID_API_KEY: ${{ secrets.FIREBASE_ANDROID_API_KEY }}
+          FIREBASE_IOS_APP_ID: ${{ secrets.FIREBASE_IOS_APP_ID }}
+          FIREBASE_IOS_API_KEY: ${{ secrets.FIREBASE_IOS_API_KEY }}
+        run: dart tool/client_settings.dart
       - name: Package Android test APK
         if: runner.os == 'Linux'
         run: |

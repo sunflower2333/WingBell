@@ -29,10 +29,10 @@ func TestVendorRequests(t *testing.T) {
 		success  string
 	}{
 		{"xiaomi", xiaomi("fake", ""), "api.xmpush.xiaomi.com", `{"code":0}`},
-		{"oppo", oppo("fake", "fake", ""), "api.push.oppomobile.com", `{"code":0}`},
-		{"vivo", vivo(42, "fake", "fake"), "api-push.vivo.com.cn", `{"result":0}`},
-		{"huawei", hms(false, "42", "42", "fake"), "push-api.cloud.huawei.com", `{"code":"80000000"}`},
-		{"honor", hms(true, "42", "42", "fake"), "push-api.cloud.honor.com", `{"code":200}`},
+		{"oppo", oppo("fake", "fake", "", ""), "api.push.oppomobile.com", `{"code":0}`},
+		{"vivo", vivo(42, "fake", "fake", ""), "api-push.vivo.com.cn", `{"result":0}`},
+		{"huawei", hms(false, "42", "42", "fake", ""), "push-api.cloud.huawei.com", `{"code":"80000000"}`},
+		{"honor", hms(true, "42", "42", "fake", ""), "push-api.cloud.honor.com", `{"code":200}`},
 		{"fcm", google, "fcm.googleapis.com", `{"name":"result"}`},
 	}
 	for _, tc := range cases {
@@ -84,6 +84,69 @@ func TestVendorRequests(t *testing.T) {
 				t.Fatalf("result=%v sends=%d", result, sent)
 			}
 		})
+	}
+}
+
+func TestOppoFromEnvironment(t *testing.T) {
+	for _, name := range []string{"KEY", "MASTER", "AUTH_TOKEN"} {
+		t.Setenv("WINGBELL_OPPO_"+name, "")
+	}
+	providers, err := Providers()
+	if err != nil || providers["oppo"] != nil {
+		t.Fatal("OPPO should be optional")
+	}
+	t.Setenv("WINGBELL_OPPO_AUTH_TOKEN", "token-from-env")
+	providers, err = Providers()
+	if err != nil || providers["oppo"] == nil {
+		t.Fatal("missing OPPO provider")
+	}
+	old := client
+	t.Cleanup(func() { client = old })
+	client = &http.Client{Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/server/v1/message/notification/unicast" || req.Header.Get("auth_token") != "token-from-env" {
+			t.Fatal("expected direct token authentication")
+		}
+		return response(`{"code":0}`), nil
+	})}
+	if providers["oppo"](t.Context(), "phone", Notice{TTL: 60}) != Accepted {
+		t.Fatal("notification rejected")
+	}
+}
+
+func TestVendorEnvironmentTokens(t *testing.T) {
+	old := client
+	t.Cleanup(func() { client = old })
+	for name, value := range map[string]string{
+		"MI_SECRET": "mi", "VIVO_ID": "42", "VIVO_AUTH_TOKEN": "vivo",
+		"HUAWEI_ID": "43", "HUAWEI_ACCESS_TOKEN": "huawei", "HONOR_ID": "44", "HONOR_ACCESS_TOKEN": "honor",
+		"FCM_PROJECT_ID": "project", "FCM_ACCESS_TOKEN": "fcm",
+	} {
+		t.Setenv("WINGBELL_"+name, value)
+	}
+	providers, err := Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, header, expected, result string }{
+		{"xiaomi", "Authorization", "key=mi", `{"code":0}`},
+		{"vivo", "authToken", "vivo", `{"result":0}`},
+		{"huawei", "Authorization", "Bearer huawei", `{"code":"80000000"}`},
+		{"honor", "Authorization", "Bearer honor", `{"code":200}`},
+		{"fcm", "Authorization", "Bearer fcm", `{"name":"ok"}`},
+	} {
+		client = &http.Client{Transport: mockTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get(tc.header) != tc.expected {
+				t.Fatal(tc.name, "unexpected authentication")
+			}
+			return response(tc.result), nil
+		})}
+		if providers[tc.name] == nil || providers[tc.name](t.Context(), "device", Notice{TTL: 10}) != Accepted {
+			t.Fatal(tc.name)
+		}
+	}
+	t.Setenv("WINGBELL_HUAWEI_ID", "")
+	if _, err = Providers(); err == nil {
+		t.Fatal("expected missing app ID error")
 	}
 }
 

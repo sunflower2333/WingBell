@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS deliveries(
  PRIMARY KEY(msg,device));
 CREATE INDEX IF NOT EXISTS inbox ON deliveries(device,msg);
 CREATE INDEX IF NOT EXISTS jobs ON deliveries(state,due);
+CREATE TABLE IF NOT EXISTS replies(
+ msg INTEGER NOT NULL, device TEXT NOT NULL, text TEXT NOT NULL,
+ PRIMARY KEY(msg,device), FOREIGN KEY(msg,device) REFERENCES deliveries(msg,device) ON DELETE CASCADE);
 `
 
 func Open(file string) (*sql.DB, error) {
@@ -110,19 +113,21 @@ func (b *Bell) pair(p Pair) (Session, error) {
 }
 
 type Send struct {
+	Display  string `json:"display,omitempty" jsonschema:"Optional Android presentation: live for an active user task, done to finish it, alert for a banner, question for a reply."`
+	Task     string `json:"task_id,omitempty" jsonschema:"Stable ID within this session. Required for live and done. Set on a question only when the active task is waiting for input."`
+	Progress int    `json:"progress,omitempty" jsonschema:"Completion percentage from 0 to 100 for live updates."`
 	Title    string `json:"title" jsonschema:"Notification title"`
 	Body     string `json:"body" jsonschema:"Markdown body without secrets"`
-	Channel  string `json:"channel,omitempty" jsonschema:"Inbox category"`
+	Channel  string `json:"channel,omitempty" jsonschema:"Session name. Reuse for all messages in this conversation."`
 	Priority string `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
 	Device   string `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all paired devices."`
 	Nonce    string `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
 	TTL      int64  `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
 }
 type Message struct {
-	ID      int64  `json:"id"`
-	Agent   string `json:"agent"`
-	Created int64  `json:"created"`
-	Expires int64  `json:"expires"`
+	ID      int64 `json:"id"`
+	Created int64 `json:"created"`
+	Expires int64 `json:"expires"`
 	Send
 }
 type Receipt struct {
@@ -138,6 +143,7 @@ type Delivery struct {
 	Device string `json:"device_id"`
 	State  string `json:"state"`
 	Route  string `json:"route"`
+	Reply  string `json:"reply,omitempty"`
 }
 
 func (b *Bell) devices() ([]Device, error) {
@@ -158,15 +164,38 @@ func (b *Bell) devices() ([]Device, error) {
 }
 func (b *Bell) send(agent string, s Send) (Receipt, error) {
 	var out Receipt
+	switch s.Display {
+	case "live", "done":
+		if strings.TrimSpace(s.Task) == "" || len(s.Task) > 128 {
+			return out, errors.New("missing or invalid task ID")
+		}
+	case "question":
+		if s.Task != "" && (strings.TrimSpace(s.Task) == "" || len(s.Task) > 128) {
+			return out, errors.New("invalid task ID")
+		}
+	case "", "alert":
+		if s.Task != "" {
+			return out, errors.New("unexpected task ID")
+		}
+	default:
+		return out, errors.New("invalid display")
+	}
+	if s.Progress < 0 || s.Progress > 100 || (s.Display != "live" && s.Progress != 0) {
+		return out, errors.New("invalid progress")
+	}
 	s.Title = strings.TrimSpace(s.Title)
 	if s.Priority == "" {
 		s.Priority = "normal"
 	}
+	s.Channel = strings.TrimSpace(s.Channel)
 	if s.Channel == "" {
 		s.Channel = "general"
 	}
 	if s.TTL == 0 {
 		s.TTL = 604800
+		if s.Display == "live" || (s.Display == "question" && s.Task != "") {
+			s.TTL = 900
+		}
 	}
 	if s.Nonce == "" {
 		s.Nonce = random(16)
@@ -210,6 +239,18 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Receipt{}, errors.New("no matching paired device")
 	}
+	if s.Task != "" {
+		// Replace only snapshots of this task addressed to the same devices.
+		_, err = tx.Exec(`UPDATE deliveries SET state='superseded'
+ WHERE state NOT IN ('read','received','superseded') AND (?='' OR device=?)
+ AND msg IN (SELECT id FROM messages WHERE agent=? AND id<? AND expires>?
+ AND json_extract(spec,'$.display') IN ('live','question') AND json_extract(spec,'$.task_id')=?
+ AND json_extract(spec,'$.channel')=?)`,
+			s.Device, s.Device, agent, out.ID, stamp, s.Task, s.Channel)
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, err
 	}
@@ -218,8 +259,8 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 }
 
 func (b *Bell) inbox(id string, after int64) ([]Message, error) {
-	rows, err := b.db.Query(`SELECT m.id,m.agent,m.spec,m.created,m.expires FROM deliveries d JOIN messages m ON m.id=d.msg
- WHERE d.device=? AND m.id>? AND m.expires>? ORDER BY m.id LIMIT 50`, id, after, now())
+	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires FROM deliveries d JOIN messages m ON m.id=d.msg
+ WHERE d.device=? AND m.id>? AND m.expires>? AND d.state!='superseded' ORDER BY m.id LIMIT 50`, id, after, now())
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +269,7 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var spec string
-		if err = rows.Scan(&m.ID, &m.Agent, &spec, &m.Created, &m.Expires); err != nil {
+		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(spec), &m.Send); err != nil {
@@ -240,9 +281,37 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 	}
 	return out, rows.Err()
 }
+
+// A paired device may answer each unexpired question once. Identical network
+// retries are safe. Only the agent that asked can read a device's answer.
+func (b *Bell) answer(device string, id int64, text string) (bool, error) {
+	tx, err := b.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO replies(msg,device,text)
+ SELECT d.msg,d.device,? FROM deliveries d JOIN messages m ON d.msg=m.id
+ WHERE d.msg=? AND d.device=? AND m.expires>? AND json_extract(m.spec,'$.display')='question'
+ ON CONFLICT(msg,device) DO UPDATE SET text=excluded.text WHERE replies.text=excluded.text`, text, id, device, now())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); n != 1 || err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(`UPDATE deliveries SET state='read',route=CASE WHEN route='' THEN 'sync' ELSE route END WHERE msg=? AND device=?`, id, device)
+	if err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func (b *Bell) status(agent string, id int64) ([]Delivery, error) {
-	rows, err := b.db.Query(`SELECT d.device,CASE WHEN m.expires<=? AND d.state NOT IN ('read','received') THEN 'expired' ELSE d.state END,d.route
- FROM deliveries d JOIN messages m ON m.id=d.msg WHERE m.agent=? AND d.msg=? ORDER BY d.device`, now(), agent, id)
+	rows, err := b.db.Query(`SELECT d.device,CASE WHEN m.expires<=? AND d.state NOT IN ('read','received') THEN 'expired' ELSE d.state END,d.route,
+ CASE WHEN m.expires>? THEN coalesce(r.text,'') ELSE '' END
+ FROM deliveries d JOIN messages m ON m.id=d.msg LEFT JOIN replies r ON r.msg=d.msg AND r.device=d.device
+ WHERE m.agent=? AND d.msg=? ORDER BY d.device`, now(), now(), agent, id)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +319,7 @@ func (b *Bell) status(agent string, id int64) ([]Delivery, error) {
 	out := []Delivery{}
 	for rows.Next() {
 		var d Delivery
-		if err = rows.Scan(&d.Device, &d.State, &d.Route); err != nil {
+		if err = rows.Scan(&d.Device, &d.State, &d.Route, &d.Reply); err != nil {
 			return nil, err
 		}
 		out = append(out, d)

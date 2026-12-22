@@ -3,6 +3,7 @@ package bell
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,63 @@ func (f *fixture) phone() Session {
 	}
 	return s
 }
+func TestLiveTaskAndPrivateReply(t *testing.T) {
+	f := setup(t)
+	d := f.phone()
+	other := f.phone()
+	send := func(display, task string, progress int) int64 {
+		input, err := json.Marshal(Send{Title: "Build", Body: "Building", Display: display, Task: task, Device: d.ID, Progress: progress})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := f.call("POST", "/mcp", first, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":`+string(input)+`}}`, 200)
+		var result struct {
+			Result struct {
+				Receipt Receipt `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if json.Unmarshal([]byte(raw), &result) != nil || result.Result.Receipt.ID == 0 {
+			t.Fatal(raw)
+		}
+		return result.Result.Receipt.ID
+	}
+	send("live", "build-42", 16)
+	last := send("live", "build-42", 72)
+	rows, err := f.b.inbox(d.ID, 0)
+	if err != nil || len(rows) != 1 || rows[0].ID != last || rows[0].Progress != 72 {
+		t.Fatalf("unexpected snapshots %#v %v", rows, err)
+	}
+	done := send("done", "build-42", 0)
+	rows, err = f.b.inbox(d.ID, 0)
+	if err != nil || len(rows) != 1 || rows[0].ID != done {
+		t.Fatal("stale task notification")
+	}
+	f.call("POST", "/v1/messages", first, `{"title":"Task","body":"test","display":"live"}`, 400)
+	f.call("POST", "/v1/messages", first, `{"title":"Task","body":"test","display":"live","task_id":"one","progress":101}`, 400)
+	f.call("POST", "/v1/reply", d.Token, fmt.Sprintf(`{"id":%d,"text":"no"}`, done), 409)
+	send("live", "build-43", 45)
+	id := send("question", "build-43", 0)
+	waiting, err := f.b.inbox(d.ID, done)
+	if err != nil || len(waiting) != 1 || waiting[0].ID != id || waiting[0].Task != "build-43" || waiting[0].TTL != 900 {
+		t.Fatal("blocking question must replace the running snapshot")
+	}
+	answer := fmt.Sprintf(`{"id":%d,"text":"run tests"}`, id)
+	f.call("POST", "/v1/reply", other.Token, answer, 409)
+	f.call("POST", "/v1/reply", first, answer, 401)
+	f.call("POST", "/v1/reply", d.Token, answer, 204)
+	f.call("POST", "/v1/reply", d.Token, answer, 204)
+	f.call("POST", "/v1/reply", d.Token, strings.Replace(answer, "run tests", "changed", 1), 409)
+	f.call("GET", fmt.Sprintf("/v1/messages/%d", id), second, "", 404)
+	status := f.call("POST", "/mcp", first, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_delivery_status","arguments":{"id":%d}}}`, id), 200)
+	if !strings.Contains(status, `"reply":"run tests"`) || !strings.Contains(status, `"state":"read"`) {
+		t.Fatal(status)
+	}
+	if _, err = f.b.db.Exec("UPDATE messages SET expires=0 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	f.call("POST", "/v1/reply", d.Token, answer, 409)
+}
+
 func TestMCPToInbox(t *testing.T) {
 	f := setup(t)
 	d := f.phone()
@@ -110,7 +168,7 @@ func TestMCPToInbox(t *testing.T) {
 	}
 	raw := f.call("GET", "/v1/messages?after=0", d.Token, "", 200)
 	var messages []Message
-	if json.Unmarshal([]byte(raw), &messages) != nil || len(messages) != 1 || messages[0].Agent != "alpha" || messages[0].Body != "**sample**" {
+	if json.Unmarshal([]byte(raw), &messages) != nil || len(messages) != 1 || strings.Contains(raw, `"agent":`) || messages[0].Body != "**sample**" {
 		t.Fatal(raw)
 	}
 	if f.call("GET", "/v1/messages?after=1", d.Token, "", 200) != "[]\n" {
