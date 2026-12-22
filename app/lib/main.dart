@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -27,17 +28,64 @@ class WingBell extends StatefulWidget {
 
 class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   late Inbox? box;
+  static const taps = MethodChannel('wingbell/notificationTap');
+  final navigator = GlobalKey<NavigatorState>();
+
+  Future<void> openQuestion() async {
+    final target = await taps.invokeMethod<String>('takeQuestion');
+    final nav = navigator.currentState;
+    if (target == null || nav == null || !mounted) return;
+    final parts = target.split('/');
+    if (parts.length != 2) return;
+    final preview = target == 'preview/0';
+    final inbox = preview ? null : box;
+    Json? question;
+    if (preview) {
+      question = {'title': '构建演示 · 等待确认', 'body': '构建已暂停。下一步要运行哪些测试？'};
+    } else if (inbox != null &&
+        !inbox.closed &&
+        !inbox.revoked &&
+        parts.first == inbox.id) {
+      final id = int.tryParse(parts.last);
+      question =
+          inbox.items
+              .where(
+                (m) =>
+                    m['display'] == 'question' &&
+                    m['id'] == id &&
+                    m['expires'] > now,
+              )
+              .firstOrNull;
+      if (question != null) inbox.read(question);
+    }
+    final item = question;
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => QuestionPage(box: inbox, message: item),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     box = widget.initial;
     box?.start();
+    if (Platform.isAndroid) {
+      taps.setMethodCallHandler((call) async {
+        if (call.method == 'open') await openQuestion();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) openQuestion();
+      });
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isAndroid) taps.setMethodCallHandler(null);
     box?.dispose();
     super.dispose();
   }
@@ -79,6 +127,7 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: navigator,
     title: 'WingBell',
     debugShowCheckedModeBanner: false,
     theme: theme(Brightness.light),
@@ -1067,10 +1116,58 @@ class _MailState extends State<Mail> {
   );
 }
 
+class QuestionPage extends StatelessWidget {
+  const QuestionPage({super.key, required this.box, required this.message});
+  final Inbox? box;
+  final Json? message;
+  @override
+  Widget build(BuildContext context) {
+    final item = message;
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('回复消息')),
+      body: SafeArea(
+        child:
+            item == null
+                ? const Center(child: Text('问题已过期、已删除或设备已解除配对'))
+                : ListView(
+                  padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
+                  children: [
+                    Text(
+                      box == null
+                          ? '本机演示 · 回复不会上传'
+                          : sessionLabel(item['channel']),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      item['title'],
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(item['body'], style: theme.textTheme.bodyLarge),
+                    ReplyForm(box: box, message: item, autofocus: true),
+                  ],
+                ),
+      ),
+    );
+  }
+}
+
 class ReplyForm extends StatefulWidget {
-  const ReplyForm({super.key, required this.box, required this.message});
-  final Inbox box;
+  const ReplyForm({
+    super.key,
+    required this.box,
+    required this.message,
+    this.autofocus = false,
+  });
+  final Inbox? box;
   final Json message;
+  final bool autofocus;
   @override
   State<ReplyForm> createState() => _ReplyFormState();
 }
@@ -1087,15 +1184,29 @@ class _ReplyFormState extends State<ReplyForm> {
   }
 
   Future<void> send() async {
-    if (busy || text.text.trim().isEmpty) return;
-    setState(() => busy = true);
+    if (busy) return;
+    if (text.text.trim().isEmpty) {
+      setState(() => error = '请先输入回复内容');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    final inbox = widget.box;
     try {
-      await widget.box.reply(widget.message['id'], text.text);
+      if (inbox == null) {
+        widget.message['answered'] = true;
+      } else {
+        await inbox.reply(widget.message['id'], text.text);
+      }
       if (Platform.isAndroid) {
-        await LiveBridge.channel.invokeMethod<void>(
-          'cancel',
-          LiveBridge.tag(widget.box.id, widget.message),
-        );
+        final tag =
+            inbox == null
+                ? 'preview/question'
+                : LiveBridge.tag(inbox.id, widget.message);
+        await LiveBridge.channel.invokeMethod<void>('cancel', tag);
       }
     } on Object catch (e) {
       error =
@@ -1107,31 +1218,46 @@ class _ReplyFormState extends State<ReplyForm> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.box,
-    builder:
-        (context, _) => Padding(
-          padding: const EdgeInsets.only(top: 20),
-          child:
-              widget.message['answered'] == true
-                  ? const Text('已回复')
-                  : TextField(
-                    controller: text,
-                    minLines: 1,
-                    maxLines: 5,
-                    maxLength: 1000,
-                    enabled: !busy,
-                    decoration: InputDecoration(
-                      labelText: '输入回复',
-                      errorText: error,
-                      suffixIcon: IconButton(
-                        onPressed: busy ? null : send,
-                        icon: const Icon(Icons.send_rounded),
-                        tooltip: '发送回复',
-                      ),
-                    ),
+  Widget form(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 20),
+    child:
+        widget.message['answered'] == true
+            ? Text(widget.box == null ? '已收到演示回复，未上传' : '已回复')
+            : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: text,
+                  autofocus: widget.autofocus,
+                  minLines: 2,
+                  maxLines: 5,
+                  maxLength: 1000,
+                  enabled: !busy,
+                  decoration: InputDecoration(
+                    labelText: '输入回复',
+                    hintText: '在这里输入内容',
+                    errorText: error,
                   ),
-        ),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: busy ? null : send,
+                  icon: const Icon(Icons.send_rounded, size: 19),
+                  label: Text(busy ? '正在发送…' : '发送回复'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                ),
+              ],
+            ),
   );
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.box == null
+          ? form(context)
+          : ListenableBuilder(
+            listenable: widget.box!,
+            builder: (context, _) => form(context),
+          );
 }

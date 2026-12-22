@@ -6,6 +6,32 @@ import 'package:wingbell/live.dart';
 import 'package:wingbell/push.dart';
 
 void main() {
+  testWidgets(
+    'Tapping a question opens a focused composer with a visible send action',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: QuestionPage(
+            box: null,
+            message: {'title': '构建演示', 'body': '要运行哪些测试？'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).autofocus,
+        isTrue,
+      );
+      await tester.tap(find.text('发送回复'));
+      await tester.pumpAndSettle();
+      expect(find.text('请先输入回复内容'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '测试通知');
+      await tester.tap(find.text('发送回复'));
+      await tester.pumpAndSettle();
+      expect(find.text('已收到演示回复，未上传'), findsOneWidget);
+    },
+  );
+
   test(
     'Channel alone groups messages, newest first, with stable tie breaks',
     () {

@@ -27,6 +27,7 @@ private const val REPLIES = "wingbell_pending_replies"
 private const val INPUT = "answer"
 private const val ENTRY = 41
 private const val LOCAL = "preview"
+private const val OPEN_QUESTION = "life.kancy.wingbell.OPEN_QUESTION/"
 
 private fun Context.manager() = getSystemService(NotificationManager::class.java)
 private fun Context.replies() = getSharedPreferences(REPLIES, Context.MODE_PRIVATE)
@@ -80,6 +81,7 @@ class ReplyReceiver : BroadcastReceiver() {
 
 class LiveNotifications(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "wingbell/live")
+    private val taps = MethodChannel(messenger, "wingbell/notificationTap")
     private val manager = activity.manager()
     private val wake: () -> Unit = { channel.invokeMethod("replyReady", null) }
     private val handler = Handler(Looper.getMainLooper())
@@ -104,6 +106,22 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
     }
 
     init {
+        // Flutter drains the initial launch intent once its navigator is ready.
+        // The intent identifies a message only. Read its body from the paired inbox.
+        taps.setMethodCallHandler { call, result ->
+            if (call.method == "takeQuestion") {
+                val intent = activity.intent
+                val action = intent.action.orEmpty()
+                if (action.startsWith(OPEN_QUESTION)) {
+                    intent.action = Intent.ACTION_MAIN
+                    result.success(action.removePrefix(OPEN_QUESTION))
+                } else {
+                    result.success(null)
+                }
+            } else {
+                result.notImplemented()
+            }
+        }
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(TASKS, "任务进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 setSound(null, null)
@@ -182,7 +200,14 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         }
     }
 
+    fun onNotificationTap() {
+        if (activity.intent.action.orEmpty().startsWith(OPEN_QUESTION)) {
+            taps.invokeMethod("open", null)
+        }
+    }
+
     fun detach() {
+        taps.setMethodCallHandler(null)
         onVisible()
         if (ReplyReceiver.wake === wake) ReplyReceiver.wake = null
         channel.setMethodCallHandler(null)
@@ -254,6 +279,14 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
             }
         } else {
             notice.setStyle(Notification.BigTextStyle().bigText(text))
+        }
+        if (waiting) {
+            val open = Intent(activity, MainActivity::class.java)
+                .setAction(OPEN_QUESTION + data["device"] + "/" + data["id"])
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val tap = PendingIntent.getActivity(activity, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            notice.setContentIntent(tap)
         }
         if (waiting && Build.VERSION.SDK_INT >= 24) {
             val uri = Uri.Builder().scheme("wingbell").authority("reply")
