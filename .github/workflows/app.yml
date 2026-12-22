@@ -6,17 +6,36 @@ on:
 permissions:
   contents: read
 jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: select
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          android='{"platform":"Android","runner":"ubuntu-latest"}'
+          ios='{"platform":"iOS","runner":"macos-15"}'
+          targets="$android,$ios"
+          if [[ -n "$BEFORE" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- app .github/workflows/app.yml)
+            if [[ -n "$changed" ]] && ! grep -qv '^app/android/' <<< "$changed"; then targets="$android"; fi
+            if [[ -n "$changed" ]] && ! grep -qv '^app/ios/' <<< "$changed"; then targets="$ios"; fi
+          fi
+          echo "matrix={\"include\":[$targets]}" >> "$GITHUB_OUTPUT"
   mobile:
+    needs: targets
     name: ${{ matrix.platform }}
     concurrency:
       group: app-${{ matrix.platform }}-${{ github.ref }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {platform: Android, runner: ubuntu-latest}
-          - {platform: iOS, runner: macos-15}
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     defaults:
@@ -29,6 +48,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: runner.os == 'Linux'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.29.3'
@@ -37,7 +58,6 @@ jobs:
       - name: Install locked dependencies
         run: flutter pub get --enforce-lockfile
       - name: Check shared application
-        if: runner.os == 'Linux'
         run: |
           flutter analyze --no-pub
           flutter test --no-pub
