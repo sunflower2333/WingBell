@@ -8,19 +8,19 @@
 
 在 App 的「设置 → 配对设备」扫描首次启动时生成的管理员二维码。管理员可在「设置 → 用户管理」创建用户，并向对方发送一次性配对二维码。
 
+## SKILL 安装
+将这段话发给 Agent：
+> 安装https://github.com/sunflower2333/WingBell/blob/main/SKILL.md到当前工作区。
+
 ## MCP 配置
+配对后，在「设置 → MCP 密钥管理」创建MCP密钥，接入MCP方式仍选其一：
 
-配对后，每位用户都能在「设置 → MCP 密钥管理」创建自己的密钥。消息只会发送到该用户的设备。
+1. **让 Agent 帮你接入**  
+将 MCP 密钥保存到本地的 `key.txt`。把下面的示例地址换成**你的羽铃 MCP 地址**，然后将这段话发给 Agent。
+> 阅读https://github.com/sunflower2333/WingBell/blob/main/README.md，接入羽铃 MCP，服务地址是 `https://push.example.com/mcp`。`key.txt` 中包含密钥，请不要直接读取或显示密钥内容，通过命令行将密钥注入环境变量 `WINGBELL_API_KEY` 并在 MCP 配置中引用，或通过命令行将密钥写入本地私有的 MCP 配置文件。
 
-### 让 Agent 帮你接入
-
-将 MCP 密钥保存到本地的 `key.txt`，不要提交到代码仓库。把下面的示例地址换成你的羽铃 MCP 地址，然后将这段话发给 Agent。
-
-> 请帮我接入羽铃 MCP，服务地址是 `https://push.example.com/mcp`。`key.txt` 中包含密钥，请不要直接读取或显示密钥内容。请通过命令行将密钥注入环境变量 `WINGBELL_API_KEY` 并在 MCP 配置中引用，或通过命令行将密钥写入本地私有的 MCP 配置文件。
-
-### 手动配置 Claude Code
-
-在启动 Claude Code 的环境中设置 `WINGBELL_API_KEY`。将以下模板放入项目的 `.mcp.json`，并替换示例地址。
+2. **手动配置 Harness**  
+在启动的Harness（如Claude Code）的环境中设置 `WINGBELL_API_KEY`。将以下模板放入项目的 `.mcp.json`，并替换示例地址。
 
 ```json
 {
