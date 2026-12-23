@@ -10,14 +10,14 @@
 
 ## SKILL 安装
 将这段话发给 Agent：
-> 安装https://github.com/sunflower2333/WingBell/blob/main/SKILL.md到当前工作区。
+> 安装 https://github.com/sunflower2333/WingBell/blob/main/SKILL.md 到当前工作区。
 
 ## MCP 配置
 配对后，在「设置 → MCP 密钥管理」创建MCP密钥，接入MCP方式仍选其一：
 
 1. **让 Agent 帮你接入**  
 将 MCP 密钥保存到本地的 `key.txt`。把下面的示例地址换成**你的羽铃 MCP 地址**，然后将这段话发给 Agent。
-> 阅读https://github.com/sunflower2333/WingBell/blob/main/README.md，接入羽铃 MCP，服务地址是 `https://push.example.com/mcp`。`key.txt` 中包含密钥，请不要直接读取或显示密钥内容，通过命令行将密钥注入环境变量 `WINGBELL_API_KEY` 并在 MCP 配置中引用，或通过命令行将密钥写入本地私有的 MCP 配置文件。
+> 阅读 https://github.com/sunflower2333/WingBell/blob/main/README.md ，接入羽铃 MCP，服务地址是 `https://push.example.com/mcp`。`key.txt` 中包含密钥，请不要直接读取或显示密钥内容，通过命令行将密钥注入环境变量 `WINGBELL_API_KEY` 并在 MCP 配置中引用，或通过命令行将密钥写入本地私有的 MCP 配置文件。
 
 2. **手动配置 Harness**  
 在启动的Harness（如Claude Code）的环境中设置 `WINGBELL_API_KEY`。将以下模板放入项目的 `.mcp.json`，并替换示例地址。
