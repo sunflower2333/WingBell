@@ -73,8 +73,10 @@ class _Api extends Api {
 class _Box extends Inbox {
   _Box(Api api) : super('device', api, File('unused'));
   String cache = '';
+  int writes = 0;
   @override
   Future<void> writeCache(String encoded) async {
+    writes++;
     cache = encoded;
   }
 }
@@ -113,6 +115,12 @@ void main() {
       expect(box.avatarFor({'avatar_ref': 'b'}), 'robot');
       expect(box.cache, contains('"avatar_cursor":4'));
       expect(api.cursors, ['0', '3']);
+      // A legacy response replaying an old page must not rewrite the cache.
+      final writes = box.writes;
+      api.sockets.single.events.add('sync');
+      await tester.pump();
+      expect(api.cursors.last, '4');
+      expect(box.writes, writes);
       expect(api.received, [1]);
     } finally {
       box.dispose();

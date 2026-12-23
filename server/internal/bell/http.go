@@ -280,7 +280,8 @@ func (b *Bell) Handler() http.Handler {
 		reply(w, 200, map[string]any{"routes": available, "admin": b.isAdmin(id)})
 	}))
 	mux.HandleFunc("GET /v1/messages", b.device(func(w http.ResponseWriter, r *http.Request, id string) {
-		raw := r.URL.Query().Get("after")
+		query := r.URL.Query()
+		raw := query.Get("after")
 		if raw == "" {
 			raw = "0"
 		}
@@ -289,17 +290,21 @@ func (b *Bell) Handler() http.Handler {
 			fail(w, 400, "invalid cursor")
 			return
 		}
+		withAvatars := query.Has("avatar_after")
+		var revision int64
+		if withAvatars {
+			revision, e = strconv.ParseInt(query.Get("avatar_after"), 10, 64)
+			if e != nil || revision < 0 {
+				fail(w, 400, "invalid avatar cursor")
+				return
+			}
+		}
 		v, e := b.inbox(id, n)
 		if e != nil {
 			fail(w, 500, "cannot sync")
 			return
 		}
-		if r.URL.Query().Has("avatar_after") {
-			revision, err := strconv.ParseInt(r.URL.Query().Get("avatar_after"), 10, 64)
-			if err != nil || revision < 0 {
-				fail(w, 400, "invalid avatar cursor")
-				return
-			}
+		if withAvatars {
 			page, err := b.avatarPage(id, n, revision, v)
 			if err != nil {
 				fail(w, 500, "cannot sync avatars")

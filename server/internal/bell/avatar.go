@@ -131,32 +131,39 @@ type inboxPage struct {
 	More     bool             `json:"more_avatars,omitempty"`
 }
 
-func (b *Bell) avatarPage(device string, after, revision int64, messages []Message) (inboxPage, error) {
-	page := inboxPage{Messages: messages, Avatars: []avatarChange{}}
+const avatarPageSize = 16
+
+func (b *Bell) avatarChanges(device string, revision int64) ([]avatarChange, error) {
 	rows, err := b.db.Query(`SELECT a.revision,a.agent,a.channel,a.avatar
  FROM conversation_avatars a JOIN devices d ON d.user_id=a.user_id
- WHERE d.id=? AND a.revision>? ORDER BY a.revision LIMIT 17`, device, revision)
+ WHERE d.id=? AND a.revision>? ORDER BY a.revision LIMIT ?`, device, revision, avatarPageSize+1)
 	if err != nil {
-		return page, err
+		return nil, err
 	}
 	defer rows.Close()
+	changes := []avatarChange{}
 	for rows.Next() {
-		if len(page.Avatars) == 16 {
-			page.More = true
-			break
-		}
 		var c avatarChange
 		var agent, channel string
 		if err := rows.Scan(&c.Revision, &agent, &channel, &c.Avatar); err != nil {
-			return page, err
+			return nil, err
 		}
 		c.Ref = avatarRef(agent, channel)
-		page.Avatars = append(page.Avatars, c)
+		changes = append(changes, c)
 	}
-	if err := rows.Err(); err != nil {
+	return changes, rows.Err()
+}
+
+func (b *Bell) avatarPage(device string, after, revision int64, messages []Message) (inboxPage, error) {
+	changes, err := b.avatarChanges(device, revision)
+	page := inboxPage{Messages: messages, Avatars: changes}
+	if err != nil {
 		return page, err
 	}
-	rows.Close()
+	if len(changes) > avatarPageSize {
+		page.More = true
+		page.Avatars = changes[:avatarPageSize]
+	}
 	if after == 0 || revision != 0 || len(page.Avatars) == 0 {
 		return page, nil
 	}

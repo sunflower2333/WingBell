@@ -561,6 +561,44 @@ class Inbox extends ChangeNotifier {
     }
   }
 
+  bool _applyAvatars(Json page) {
+    final changes = (page['avatars'] as List).cast<Json>();
+    if (changes.isEmpty) return false;
+
+    // The first sync after upgrading also links previously cached messages.
+    final refs = page['refs'] as Json?;
+    if (refs != null) {
+      for (final item in items) {
+        final ref = refs['${item['id']}'];
+        if (ref != null) item['avatar_ref'] ??= ref;
+      }
+    }
+    for (final change in changes) {
+      _avatars[change['ref']] = change['avatar'];
+      _avatarCursor = change['revision'];
+    }
+    if (page['more_avatars'] == true) _repeat = true;
+    return true;
+  }
+
+  Future<void> _flushReceipts() async {
+    for (final state in ['received', 'read']) {
+      while (connectedDevice) {
+        final ids =
+            _pending.keys
+                .where((id) => _pending[id] == state)
+                .take(100)
+                .toList();
+        if (ids.isEmpty) break;
+        await api.call('POST', '/v1/ack', {'ids': ids, 'state': state});
+        for (final id in ids) {
+          // A message may have been opened while its receipt was in flight.
+          if (_pending[id] == state) _pending.remove(id);
+        }
+      }
+    }
+  }
+
   Future<void> sync() async {
     if (!connectedDevice || _exited) return;
     if (_syncing) {
@@ -580,21 +618,7 @@ class Inbox extends ChangeNotifier {
         if (!connectedDevice || _exited) return;
         // Older servers ignore avatar_after and return the original array.
         final List events = page is List ? page : page['messages'];
-        final avatarsChanged =
-            page is Json && (page['avatars'] as List).isNotEmpty;
-        if (avatarsChanged) {
-          final refs = page['refs'] as Json?;
-          if (refs != null) {
-            for (final item in items) {
-              item['avatar_ref'] ??= refs['${item['id']}'];
-            }
-          }
-          for (final Json change in page['avatars']) {
-            _avatars[change['ref']] = change['avatar'];
-            _avatarCursor = change['revision'];
-          }
-          if (page['more_avatars'] == true) _repeat = true;
-        }
+        final avatarsChanged = page is Json && _applyAvatars(page);
         final fresh = <Json>[];
         for (final Json m in events) {
           final int next = m['id'];
@@ -614,32 +638,19 @@ class Inbox extends ChangeNotifier {
         if (events.length == 50) _repeat = true;
         _prune();
         _update();
-        if (avatarsChanged || events.isNotEmpty || _pending.isNotEmpty) {
+        if (avatarsChanged || fresh.isNotEmpty || _pending.isNotEmpty) {
           await _save();
         }
-        if (events.isNotEmpty || _pending.isNotEmpty) {
-          if (connectedDevice && !_exited && fresh.isNotEmpty) {
-            await LiveBridge.showBatch(
-              id,
-              fresh,
-              private,
-              background: _background,
-            );
-          }
-          for (final state in ['received', 'read']) {
-            while (connectedDevice) {
-              final ids =
-                  _pending.keys
-                      .where((id) => _pending[id] == state)
-                      .take(100)
-                      .toList();
-              if (ids.isEmpty) break;
-              await api.call('POST', '/v1/ack', {'ids': ids, 'state': state});
-              for (final id in ids) {
-                if (_pending[id] == state) _pending.remove(id);
-              }
-            }
-          }
+        if (connectedDevice && !_exited && fresh.isNotEmpty) {
+          await LiveBridge.showBatch(
+            id,
+            fresh,
+            private,
+            background: _background,
+          );
+        }
+        if (_pending.isNotEmpty) {
+          await _flushReceipts();
           await _save();
         }
       } while (_repeat && !closed);
