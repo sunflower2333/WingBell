@@ -225,7 +225,7 @@ class _PairViewState extends State<PairView> {
       if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(p['code'])) {
         throw const FormatException();
       }
-      server.text = host.origin;
+      server.text = host.toString();
       code.text = p['code'];
       setState(() => error = null);
     } on Object {

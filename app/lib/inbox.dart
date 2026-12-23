@@ -10,17 +10,26 @@ import 'push.dart';
 
 typedef Json = Map<String, dynamic>;
 const storage = FlutterSecureStorage();
+// Validate the original path before Uri.parse normalizes dot segments.
+final _serverUrl = RegExp(
+  r'^https://[^/\\?#@\s]+(/([a-z0-9_-]+/)*)?$',
+  caseSensitive: false,
+);
+
 Uri serverUri(String raw) {
-  final u = Uri.parse(raw.trim());
+  final value = raw.trim();
+  if (value.length > 512 || !_serverUrl.hasMatch(value)) {
+    throw const FormatException('Use an HTTPS base URL');
+  }
+  final u = Uri.parse(value);
   if (u.scheme != 'https' ||
       u.host.isEmpty ||
       u.hasQuery ||
       u.hasFragment ||
-      u.userInfo.isNotEmpty ||
-      !['', '/'].contains(u.path)) {
-    throw const FormatException('Use an HTTPS origin');
+      u.userInfo.isNotEmpty) {
+    throw const FormatException('Use an HTTPS base URL');
   }
-  return Uri.parse(u.origin);
+  return u;
 }
 
 class ApiError implements Exception {
@@ -34,12 +43,15 @@ class Api {
   final HttpClient _client =
       HttpClient()..connectionTimeout = const Duration(seconds: 8);
   Api(this.base, [this.token = '']);
+  Uri endpoint(String path) => base.resolve('.$path');
+  Uri get liveUri => endpoint('/v1/live').replace(scheme: 'wss');
+
   Map<String, String> get headers => {
     if (token.isNotEmpty) 'Authorization': 'Bearer $token',
   };
   Future<dynamic> call(String method, String path, [Json? body]) async {
     final req = await _client
-        .openUrl(method, base.resolve(path))
+        .openUrl(method, endpoint(path))
         .timeout(const Duration(seconds: 10));
     req.followRedirects = false;
     headers.forEach(req.headers.set);
@@ -70,7 +82,7 @@ class Inbox extends ChangeNotifier {
   bool paired = true;
   bool get connectedDevice => paired && !revoked && !closed;
   final archives = <Json>[];
-  Json get archive => {'id': id, 'url': api.base.origin};
+  Json get archive => {'id': id, 'url': api.base.toString()};
   Inbox.empty() : id = '', paired = false {
     push = PushBridge(sync, configure);
   }
@@ -159,7 +171,7 @@ class Inbox extends ChangeNotifier {
         throw const FormatException();
       }
       final session = <String, dynamic>{
-        'url': api.base.origin,
+        'url': api.base.toString(),
         'id': s['id'],
         'token': s['token'],
         'admin': s['admin'] == true,
@@ -355,7 +367,7 @@ class Inbox extends ChangeNotifier {
   Future<void> _connect(int generation) async {
     try {
       final sock = await WebSocket.connect(
-        api.base.resolve('/v1/live').replace(scheme: 'wss').toString(),
+        api.liveUri.toString(),
         headers: api.headers,
         customClient: api._client,
       ).timeout(const Duration(seconds: 15));

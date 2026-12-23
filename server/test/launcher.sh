@@ -5,7 +5,7 @@ bin=$(realpath "$1")
 version=$("$bin" version)
 tmp=$(mktemp -d)
 export WINGBELL_DB="$tmp/test.db" WINGBELL_UPDATE_DIR="$tmp/updates"
-export WINGBELL_LISTEN=127.0.0.1:19787 WINGBELL_PUBLIC_URL=https://example.invalid
+export WINGBELL_LISTEN=127.0.0.1:19787 WINGBELL_PUBLIC_URL=https://example.invalid:4443/wb/
 WINGBELL_ADMIN_TOKEN=$(openssl rand -hex 32)
 export WINGBELL_ADMIN_TOKEN
 mkdir -m 700 "$WINGBELL_UPDATE_DIR"
@@ -48,6 +48,7 @@ if [[ -e "$WINGBELL_UPDATE_DIR/pending" ]]; then
   exit 1
 fi
 cmp "$bin" "$WINGBELL_UPDATE_DIR/active"
+grep -Fxq "Server: $WINGBELL_PUBLIC_URL" "$tmp/log"
 code=$(sed -n 's/.*(10 minutes): //p' "$tmp/log")
 token=$(curl -fs "http://$WINGBELL_LISTEN/v1/pair" -H 'Content-Type: application/json' \
   -d "{\"platform\":\"android\",\"name\":\"Test\",\"code\":\"$code\"}" | jq -er 'select(.admin).token')

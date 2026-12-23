@@ -8,7 +8,7 @@ services:
       WINGBELL_PUBLIC_URL: "${WINGBELL_PUBLIC_URL:-}"
       WINGBELL_DISABLE_UPDATES: "1"
     ports:
-      - "${BIND_IP:-127.0.0.1}:8787:8787"
+      - "${BIND_IP:-127.0.0.1}:${BIND_PORT:-8787}:8787"
     volumes:
       - "${WINGBELL_DATA:-wingbell-data}:/data"
     logging:

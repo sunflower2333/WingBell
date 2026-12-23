@@ -521,12 +521,37 @@ void main() {
       const Color(0xff4f3830),
     );
   });
-  test('Reject non-HTTPS origins, user info, paths and queries', () {
+  test('Preserve the proxy directory for pairing, sync and WebSocket', () {
+    for (final prefix in ['', '/', '/wb/', '/team-1/push_api/']) {
+      final base = 'https://example.org:4443$prefix';
+      final api = Api(serverUri(base));
+      addTearDown(api.close);
+      final directory = prefix.isEmpty ? '/' : prefix;
+      expect(api.base.toString(), base);
+      expect(
+        api.endpoint('/v1/pair').toString(),
+        'https://example.org:4443${directory}v1/pair',
+      );
+      expect(
+        api.endpoint('/v1/messages?after=123').toString(),
+        'https://example.org:4443${directory}v1/messages?after=123',
+      );
+      expect(
+        api.liveUri.toString(),
+        'wss://example.org:4443${directory}v1/live',
+      );
+    }
+  });
+  test('Reject unsafe URLs and paths without a trailing slash', () {
     expect(serverUri('https://push.example.com/').host, 'push.example.com');
     for (final v in [
       'http://example.org',
       'https://foo@bar',
       'https://example.org/mcp',
+      'https://example.org/wb/../',
+      'https://example.org/wb%2f/',
+      'https://example.org//',
+      'https://example.org/wb/#fragment',
       'https://x?t=1',
     ]) {
       expect(() => serverUri(v), throwsFormatException);

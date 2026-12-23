@@ -19,7 +19,7 @@ export WINGBELL_ADMIN_TOKEN
 
 Copy [compose.yaml](compose.yaml) into a private deployment directory or run the following commands from `server/`. The Compose service pulls a Linux amd64 or arm64 image from [GHCR](https://github.com/sunflower2333/WingBell/pkgs/container/wingbell). If the package is private, log in to `ghcr.io` with a token that has `read:packages` access.
 
-Generate a stable administrator secret once with `openssl rand -hex 32`. Supply it from a secret manager or a private `.env` file (mode 0600) next to the Compose file. Keep it separate from agent keys and reuse it when upgrading. Set `WINGBELL_PUBLIC_URL` to the HTTPS origin reachable from the phone. An empty value skips automatic enrollment.
+Generate a stable administrator secret once with `openssl rand -hex 32`. Supply it from a secret manager or a private `.env` file (mode 0600) next to the Compose file. Keep it separate from agent keys and reuse it when upgrading. Set `WINGBELL_PUBLIC_URL` to the HTTPS base URL reachable from the phone. An empty value skips automatic enrollment.
 
 For a first run, set the secret in your environment and select the development image until the first stable image is published.
 
@@ -31,11 +31,11 @@ docker compose up -d --wait
 docker compose logs --no-log-prefix --tail 60 wingbell
 ```
 
-Compose uses a named volume for SQLite by default. To use a bind mount, set `WINGBELL_DATA=./data` and create the directory with mode 0700 and owner 65532:65532 first. Keep the same mount when upgrading. The default bind address is `127.0.0.1`. For a reverse proxy on another machine, set `BIND_IP` to the private address of the Docker host and restrict TCP port 8787 to the proxy. Traffic on this hop is plaintext.
+Compose uses a named volume for SQLite by default. To use a bind mount, set `WINGBELL_DATA=./data` and create the directory with mode 0700 and owner 65532:65532 first. Keep the same mount when upgrading. The host binding defaults to `127.0.0.1:8787`. Use `BIND_PORT` to change the host port. For a reverse proxy on another machine, set `BIND_IP` to the private address of the Docker host and restrict TCP port 8787 to the proxy. Traffic on this hop is plaintext.
 
 Keep the database and console logs private. The first person who redeems a valid administrator code gets administrator access. Restrict access to Docker logs and exclude them from log forwarding during setup.
 
-From **设备设置 → 配对设备 → 扫描配对二维码**, scan the latest QR, check the origin and confirm. You can also enter the URL and code manually. The code expires after ten minutes. The server consumes it atomically when it issues a device token and returns the device role. A restart issues a replacement code only when no administrator device exists. To replace an expired or exposed administrator code or authorize an additional administrator, run
+From **设备设置 → 配对设备 → 扫描配对二维码**, scan the latest QR, check the full URL and confirm. You can also enter the URL and code manually. The code expires after ten minutes. The server consumes it atomically when it issues a device token and returns the device role. A restart issues a replacement code only when no administrator device exists. To replace an expired or exposed administrator code or authorize an additional administrator, run
 
 ```sh
 docker compose exec wingbell /wingbell pair "$WINGBELL_PUBLIC_URL" --admin
@@ -63,13 +63,15 @@ push.example.com {
 }
 ```
 
+To share a host with other services, set `WINGBELL_PUBLIC_URL` to a directory URL such as `https://push.example.com/wb/`. Use a trailing slash and only letters, digits, hyphens and underscores in each path segment. Use an app version that supports path prefixes. Pair with the full URL and point MCP clients at `https://push.example.com/wb/mcp`. Configure the reverse proxy to remove the prefix once, keeping the upstream routes at `/health`, `/v1/` and `/mcp`. In Nginx, `location /wb/` with `proxy_pass http://127.0.0.1:8787/;` strips the prefix. Forward authorization and WebSocket upgrades on every proxy hop.
+
 In a second terminal with the same database path run
 
 ```sh
 WINGBELL_DB="$HOME/wingbell.db" ./wingbell pair https://push.example.com
 ```
 
-Scan the one-use QR in the app or enter the HTTPS origin and code manually within ten minutes. Check the host before confirming. Use `wingbell devices` and `wingbell revoke DEVICE_ID` against the same database to manage devices. For recovery after reboot run `wingbell serve` under a process supervisor. Back up SQLite with its online backup API or stop the service before copying.
+Scan the one-use QR in the app or enter the HTTPS base URL and code manually within ten minutes. Check the host before confirming. Use `wingbell devices` and `wingbell revoke DEVICE_ID` against the same database to manage devices. For recovery after reboot run `wingbell serve` under a process supervisor. Back up SQLite with its online backup API or stop the service before copying.
 
 ## Updating the server
 

@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -34,21 +36,26 @@ func main() {
 	}
 }
 
-func checkOrigin(origin string) error {
-	u, e := url.Parse(origin)
-	if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || len(origin) > 512 {
-		return errors.New("expected an HTTPS origin")
+// A trailing slash keeps relative requests below the proxy prefix.
+var basePath = regexp.MustCompile(`^/([A-Za-z0-9_-]+/)*$`)
+
+func checkBaseURL(raw string) error {
+	u, e := url.Parse(raw)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" ||
+		len(raw) > 512 || strings.ContainsAny(raw, "?#") ||
+		(u.Path != "" && !basePath.MatchString(u.EscapedPath())) {
+		return errors.New("expected an HTTPS base URL with a trailing slash on any path")
 	}
 	return nil
 }
 
-func printCode(origin, code string) error {
-	raw, _ := json.Marshal(map[string]string{"url": origin, "code": code})
+func printCode(baseURL, code string) error {
+	raw, _ := json.Marshal(map[string]string{"url": baseURL, "code": code})
 	qr, e := qrcode.New(string(raw), qrcode.Medium)
 	if e != nil {
 		return e
 	}
-	fmt.Printf("%s\nServer: %s\nSingle-use pairing code (10 minutes): %s\n", qr.ToSmallString(false), origin, code)
+	fmt.Printf("%s\nServer: %s\nSingle-use pairing code (10 minutes): %s\n", qr.ToSmallString(false), baseURL, code)
 	return nil
 }
 
@@ -96,7 +103,7 @@ func run(args []string) error {
 		if len(args) != 2 && !(len(args) == 3 && args[2] == "--admin") {
 			return errors.New(usage)
 		}
-		if e := checkOrigin(args[1]); e != nil {
+		if e := checkBaseURL(args[1]); e != nil {
 			return e
 		}
 		var code string
@@ -159,7 +166,7 @@ func run(args []string) error {
 	}
 	b.PublicURL = os.Getenv("WINGBELL_PUBLIC_URL")
 	if b.PublicURL != "" {
-		if e := checkOrigin(b.PublicURL); e != nil {
+		if e := checkBaseURL(b.PublicURL); e != nil {
 			return e
 		}
 	}
