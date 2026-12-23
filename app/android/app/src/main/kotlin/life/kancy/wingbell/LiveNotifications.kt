@@ -69,13 +69,13 @@ class ReplyReceiver : BroadcastReceiver() {
         if (intent.getLongExtra("expires", 0L) <= System.currentTimeMillis() / 1000) return
         if (!device.matches(Regex("[a-f0-9]{16}")) || id.toLongOrNull() == null) return
         if (answer.toByteArray().size > 4096) {
-            context.confirm(tag, "回复太长", "请打开 WingBell，在消息详情中缩短回复后重试")
+            context.confirm(tag, "回复太长", "请打开羽铃，在消息详情中缩短回复后重试")
             return
         }
         val entry = JSONObject().put("tag", tag).put("text", answer)
             .put("expires", intent.getLongExtra("expires", 0L))
         context.replies().edit().putString("$device/$id", entry.toString()).apply()
-        context.confirm(tag, "回复待发送", "打开 WingBell 可继续同步")
+        context.confirm(tag, "回复待发送", "打开羽铃可继续同步")
         wake?.invoke()
     }
 }

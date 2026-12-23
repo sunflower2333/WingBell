@@ -56,6 +56,10 @@ jobs:
           flutter-version: '3.29.3'
           channel: stable
           cache: true
+      - name: Record checkout revision before generating platform files
+        run: |
+          dart tool/revision.dart
+          echo "WINGBELL_CHECKOUT_REVISION=$(cat assets/ui/revision.txt)" >> "$GITHUB_ENV"
       - name: Install locked dependencies
         run: flutter pub get --enforce-lockfile
       - name: Check shared application

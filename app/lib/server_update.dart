@@ -129,7 +129,7 @@ class _ServerUpdateState extends State<ServerUpdate> {
                         ),
                         const SizedBox(height: 18),
                         Text(
-                          'WingBell Server',
+                          '羽铃服务端',
                           style: theme.textTheme.titleLarge,
                         ),
                         const SizedBox(height: 10),

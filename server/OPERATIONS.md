@@ -1,10 +1,10 @@
 # Operating WingBell
 
-Use one server process per database for one trusted owner. Each paired device belongs to this owner. Agents can target any paired device but can only query the status of their own messages. Run as an unprivileged Linux user. Keep the database directory private. It contains message bodies, provider tokens and hashed device keys. The mobile app stores its credential in secure storage and up to 300 messages in its application-private directory. This is not end-to-end encryption.
+Use one server process per database. A user may pair multiple devices. Each MCP or HTTP key can target only that user's devices and query only the delivery status of messages sent with that key. Run as an unprivileged Linux user. Keep the database directory private. It contains message bodies, provider tokens and hashed device keys. The mobile app stores its credential in secure storage and up to 300 messages in its application-private directory. This is not end-to-end encryption.
 
 ## Run and pair
 
-Extract the matching Linux archive. Set a dedicated administrator token in the service environment if you want to manage keys from the app.
+Extract the matching Linux archive. Set a dedicated administrator token in the service environment if you want to manage users from the app.
 
 ```sh
 umask 077
@@ -35,23 +35,27 @@ Compose uses a named volume for SQLite by default. To use a bind mount, set `WIN
 
 Keep the database and console logs private. The first person who redeems a valid administrator code gets administrator access. Restrict access to Docker logs and exclude them from log forwarding during setup.
 
-From **设备设置 → 配对设备 → 扫描配对二维码**, scan the latest QR, check the full URL and confirm. You can also enter the URL and code manually. The code expires after ten minutes. The server consumes it atomically when it issues a device token and returns the device role. A restart issues a replacement code only when no administrator device exists. To replace an expired or exposed administrator code or authorize an additional administrator, run
+From **设置 → 配对设备 → 扫描配对二维码**, scan the latest QR, check the full URL and confirm. You can also enter the URL and code manually. The code expires after ten minutes. The server consumes it atomically when it issues a device token and returns the device role. A restart issues a replacement code only when no administrator device exists. To replace an expired or exposed administrator code or authorize an additional administrator, run
 
 ```sh
 docker compose exec wingbell /wingbell pair "$WINGBELL_PUBLIC_URL" --admin
 ```
 
-This invalidates any previous unused administrator code. It leaves existing devices paired. To revoke a lost device, run `docker compose exec wingbell /wingbell devices` and then `docker compose exec wingbell /wingbell revoke DEVICE_ID`. If the administrator secret changes, recreate the container with the new environment. Existing administrators become ordinary devices and existing MCP keys remain valid.
+This invalidates any previous unused administrator code. It leaves existing devices paired. To revoke a lost device, run `docker compose exec wingbell /wingbell devices` and then `docker compose exec wingbell /wingbell revoke DEVICE_ID`. If the administrator secret changes, recreate the container with the new environment. Each former administrator device moves to a separate ordinary account. Pending user invitations expire and existing administrator keys stay with the administrator account.
 
 For a standalone binary, export the same two variables before starting the service for automatic enrollment. With only the administrator secret set, use `./wingbell pair https://push.example.com --admin` against the same database. With no secret, administrator enrollment is disabled.
 
 ### Manage access in the app
 
-An administrator sees **设备设置 → 用户管理**. Create an MCP key and save the one-time value as `WINGBELL_API_KEY` in the agent environment. This key authorizes MCP and HTTP. Revoking it blocks subsequent requests. Use the pairing code tab to create or revoke ordinary device codes. With a public URL configured, the app also displays a QR when issuing the code. Used codes disappear from the active list on refresh.
+Administrators can create users under **设置 → 用户管理**. Select a user and tap **添加配对码** to generate a one-use invitation. The app renders the QR locally with the full paired URL (including any path prefix) and a code. Send a screenshot privately to the intended user. Each code expires after ten minutes. Administrators can reopen or revoke an unused code from the same user's page. Issue a separate code for each additional device. Deleting a user invalidates that user's codes, keys and device access. It cannot erase local history on a phone.
 
-All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. The server checks the administrator role on every request under `/v1/admin/keys` and `/v1/admin/codes`. SQLite stores token digests. Avoid logging request bodies, responses or authorization headers at the proxy. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` appear as environment keys. Revocation persists in SQLite.
+Every paired user, including the administrator, manages personal keys under **设置 → MCP 密钥管理**. Save the one-time secret as `WINGBELL_API_KEY` in the agent environment. Revocation blocks subsequent requests. A key targets its own user's devices, including when no device ID is specified. The server derives the user from the paired device credential on `/v1/keys`. Only administrators may access `/v1/admin/users` and the nested invitation endpoints. The legacy `/v1/admin/keys` alias is limited to the administrator's own keys. Codes from `wingbell pair` without `--admin` and the legacy `/v1/admin/codes` endpoint create a separate ordinary account on redemption.
 
-The inbox opens even on unpaired devices. Disconnecting keeps cached messages readable locally and removes the device credential. After pairing again, open **设备设置 → 本机历史** for earlier inboxes. If you disconnected locally while offline, revoke the old device on the server as well.
+All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Avoid logging request bodies, responses or authorization headers at the proxy. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.
+
+**Upgrade from a single-owner database.** Back up SQLite first. Upgrade the server before the clients. On first start existing administrator devices and keys stay together. Each existing ordinary device receives a separate account. Create a personal key on that device to receive new messages. To group devices, pair them again using invitations for the same user. Do not run an older single-owner binary against the migrated database. It lacks user filtering. Restore the backup if you need to roll back.
+
+The inbox opens even on unpaired devices. Disconnecting keeps cached messages readable locally and removes the device credential. After pairing again, open **设置 → 本机历史** for earlier inboxes. If you disconnected locally while offline, revoke the old device on the server as well.
 
 ### Public listener and device pairing
 
@@ -89,7 +93,7 @@ For a local source build, run `docker buildx build --load -t wingbell:local .` i
 
 ### Standalone binary
 
-Install [the first update-capable build](https://github.com/sunflower2333/WingBell/releases) manually once. In an administrator inbox open **设备设置 → 后端更新** and tap the version button. The app polls until the requested version responds. Reopening the page after a connection loss checks the running version. Ordinary devices and MCP keys cannot perform updates.
+Install [the first update-capable build](https://github.com/sunflower2333/WingBell/releases) manually once. In an administrator inbox open **设置 → 后端更新** and tap the version button. The app polls until the requested version responds. Reopening the page after a connection loss checks the running version. Ordinary devices and MCP keys cannot perform updates.
 
 The Linux launcher runs on amd64 and arm64. The worker uses the public GitHub releases API without a token. Only a newer stable `vMAJOR.MINOR.PATCH` release of `sunflower2333/WingBell` is eligible. The server selects the matching archive, checks its size and SHA-256 against GitHub release metadata and extracts a single executable. This trusts the repository and GitHub release permissions. Restrict release tags and workflow edits to trusted maintainers.
 

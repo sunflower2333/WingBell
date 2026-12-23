@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'inbox.dart';
@@ -14,8 +13,6 @@ class KeyManager extends StatefulWidget {
 class _KeyManagerState extends State<KeyManager> {
   List<Json>? keys;
   bool busy = false;
-  bool codes = false;
-  String get kind => codes ? '配对码' : '密钥';
   String? error;
 
   @override
@@ -25,16 +22,16 @@ class _KeyManagerState extends State<KeyManager> {
   }
 
   Future<void> load() async {
-    if (busy || !widget.box.admin) return;
+    if (busy || !widget.box.connectedDevice) return;
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      final rows = await widget.box.manageKeys('GET', codes: codes) as List;
+      final rows = await widget.box.manageKeys('GET') as List;
       if (mounted) setState(() => keys = rows.cast<Json>());
     } on Object {
-      if (mounted) setState(() => error = '无法读取$kind，请检查连接。');
+      if (mounted) setState(() => error = '无法读取密钥，请检查连接。');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -48,13 +45,13 @@ class _KeyManagerState extends State<KeyManager> {
           (dialog) => StatefulBuilder(
             builder:
                 (context, update) => AlertDialog(
-                  title: Text(codes ? '创建一次性配对码' : '创建 MCP 密钥'),
+                  title: const Text('创建 MCP 密钥'),
                   content: TextField(
                     autofocus: true,
                     maxLength: 64,
-                    decoration: InputDecoration(
-                      labelText: '$kind名称',
-                      hintText: codes ? '例如，备用手机' : '例如，工作电脑',
+                    decoration: const InputDecoration(
+                      labelText: '密钥名称',
+                      hintText: '例如，工作电脑',
                     ),
                     onChanged: (v) => update(() => name = v.trim()),
                     onSubmitted: (_) {
@@ -80,11 +77,9 @@ class _KeyManagerState extends State<KeyManager> {
     if (value == null || !mounted || busy) return;
     setState(() => busy = true);
     try {
-      final result =
-          await widget.box.manageKeys('POST', name: value, codes: codes)
-              as Json;
+      final result = await widget.box.manageKeys('POST', name: value) as Json;
       if (!mounted) return;
-      final secret = result[codes ? 'code' : 'key'] as String;
+      final secret = result['key'] as String;
       setState(() => busy = false);
       await showDialog<void>(
         context: context,
@@ -92,23 +87,12 @@ class _KeyManagerState extends State<KeyManager> {
         builder:
             (dialog) => AlertDialog(
               scrollable: true,
-              title: Text('$kind已创建'),
+              title: const Text('密钥已创建'),
               content: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    codes
-                        ? '10 分钟内有效，配对一次即失效。此码仅授予普通设备权限。'
-                        : '仅显示这一次。请复制到对应客户端并妥善保存。',
-                  ),
-                  if (codes && result['qr'] is String)
-                    Image.memory(
-                      base64Decode(result['qr']),
-                      width: 240,
-                      height: 240,
-                      semanticLabel: '一次性配对二维码',
-                    ),
+                  const Text('仅显示这一次。请复制到对应客户端并妥善保存。'),
                   const SizedBox(height: 16),
                   SelectableText(
                     secret,
@@ -123,14 +107,14 @@ class _KeyManagerState extends State<KeyManager> {
                 ),
                 FilledButton.icon(
                   icon: const Icon(Icons.copy_rounded, size: 18),
-                  label: Text('复制$kind'),
+                  label: const Text('复制密钥'),
                   onPressed: () async {
                     await Clipboard.setData(ClipboardData(text: secret));
                     if (dialog.mounted) Navigator.pop(dialog);
                     if (mounted) {
                       ScaffoldMessenger.of(
                         context,
-                      ).showSnackBar(SnackBar(content: Text('已复制$kind')));
+                      ).showSnackBar(SnackBar(content: Text('已复制密钥')));
                     }
                   },
                 ),
@@ -141,7 +125,7 @@ class _KeyManagerState extends State<KeyManager> {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('未能获取$kind，请先检查列表再重试。')));
+        ).showSnackBar(SnackBar(content: Text('未能获取密钥，请先检查列表再重试。')));
       }
     } finally {
       if (mounted) {
@@ -156,12 +140,8 @@ class _KeyManagerState extends State<KeyManager> {
       context: context,
       builder:
           (dialog) => AlertDialog(
-            title: Text('撤销$kind？'),
-            content: Text(
-              codes
-                  ? '撤销后，「${key['name']}」的配对码会立即失效。'
-                  : '使用「${key['name']}」的客户端将立即失去访问权限。此操作无法撤销。',
-            ),
+            title: const Text('撤销密钥？'),
+            content: Text('使用「${key['name']}」的客户端将立即失去访问权限。此操作无法撤销。'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialog, false),
@@ -181,7 +161,7 @@ class _KeyManagerState extends State<KeyManager> {
     if (confirmed != true || !mounted || busy) return;
     setState(() => busy = true);
     try {
-      await widget.box.manageKeys('DELETE', keyId: key['id'], codes: codes);
+      await widget.box.manageKeys('DELETE', keyId: key['id']);
       if (mounted) {
         setState(() => keys?.removeWhere((k) => k['id'] == key['id']));
       }
@@ -207,9 +187,9 @@ class _KeyManagerState extends State<KeyManager> {
       builder:
           (context, _) => Scaffold(
             appBar: AppBar(
-              title: const Text('用户管理'),
+              title: const Text('MCP 密钥管理'),
               actions: [
-                if (widget.box.admin)
+                if (widget.box.connectedDevice)
                   IconButton(
                     onPressed: busy ? null : load,
                     tooltip: '刷新列表',
@@ -218,8 +198,8 @@ class _KeyManagerState extends State<KeyManager> {
               ],
             ),
             body:
-                !widget.box.admin
-                    ? const Center(child: Text('管理权限已失效，请重新配对。'))
+                !widget.box.connectedDevice
+                    ? const Center(child: Text('设备配对已失效。'))
                     : SafeArea(
                       child: Center(
                         child: ConstrainedBox(
@@ -227,35 +207,8 @@ class _KeyManagerState extends State<KeyManager> {
                           child: ListView(
                             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
                             children: [
-                              SegmentedButton<bool>(
-                                showSelectedIcon: false,
-                                segments: const [
-                                  ButtonSegment(
-                                    value: false,
-                                    label: Text('MCP 密钥'),
-                                  ),
-                                  ButtonSegment(
-                                    value: true,
-                                    label: Text('一次性配对码'),
-                                  ),
-                                ],
-                                selected: {codes},
-                                onSelectionChanged:
-                                    busy
-                                        ? null
-                                        : (selection) {
-                                          setState(() {
-                                            codes = selection.single;
-                                            keys = null;
-                                          });
-                                          load();
-                                        },
-                              ),
-                              const SizedBox(height: 16),
                               Text(
-                                codes
-                                    ? '用于连接普通设备。配对码有效期为 10 分钟，使用后自动失效。'
-                                    : '为每个客户端单独创建密钥。密钥同时适用于 MCP 和 HTTP 接口。',
+                                '密钥仅属于当前用户，可用于 MCP 和 HTTP 接口。请为每个客户端单独创建。',
                                 style: Theme.of(
                                   context,
                                 ).textTheme.bodyMedium?.copyWith(
@@ -267,7 +220,7 @@ class _KeyManagerState extends State<KeyManager> {
                               FilledButton.icon(
                                 onPressed: busy ? null : create,
                                 icon: const Icon(Icons.add),
-                                label: Text('创建$kind'),
+                                label: const Text('创建密钥'),
                                 style: FilledButton.styleFrom(
                                   minimumSize: const Size.fromHeight(50),
                                 ),
@@ -279,7 +232,7 @@ class _KeyManagerState extends State<KeyManager> {
                               if (keys?.isEmpty == true)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 48),
-                                  child: Center(child: Text('暂无可用$kind')),
+                                  child: const Center(child: Text('暂无可用密钥')),
                                 ),
                               for (final key in keys ?? const <Json>[])
                                 Card.filled(
@@ -292,9 +245,7 @@ class _KeyManagerState extends State<KeyManager> {
                                       8,
                                     ),
                                     leading: Icon(
-                                      codes
-                                          ? Icons.qr_code_rounded
-                                          : Icons.key_rounded,
+                                      Icons.key_rounded,
                                       color: cs.primary,
                                     ),
                                     title: Text(
@@ -303,9 +254,7 @@ class _KeyManagerState extends State<KeyManager> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     subtitle: Text(
-                                      codes
-                                          ? '${key['admin'] == true ? '管理员' : '普通设备'} · ${DateTime.fromMillisecondsSinceEpoch(key['expires'] * 1000).toString().substring(11, 16)} 到期'
-                                          : '${key['legacy'] == true ? '环境变量' : DateTime.fromMillisecondsSinceEpoch(key['created'] * 1000).toString().substring(0, 16)} · ${(key['id'] as String).substring(key['id'].length - 8)}',
+                                      '${key['legacy'] == true ? '环境变量' : DateTime.fromMillisecondsSinceEpoch(key['created'] * 1000).toString().substring(0, 16)} · ${(key['id'] as String).substring(key['id'].length - 8)}',
                                     ),
                                     trailing: TextButton(
                                       onPressed:

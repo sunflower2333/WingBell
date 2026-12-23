@@ -1,4 +1,4 @@
-// Package bell implements the single-owner WingBell inbox.
+// Package bell implements the multi-user WingBell inbox.
 package bell
 
 import (
@@ -58,6 +58,10 @@ func Open(file string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = migrateUsers(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -82,6 +86,9 @@ type grantInfo struct {
 
 func issueGrant(db *sql.DB, name, verifier string) (grantInfo, error) {
 	grant := grantInfo{ID: random(16), Name: name, Expires: now() + 600, Admin: verifier != "", Code: random(16)}
+	return saveGrant(db, grant, verifier, nil)
+}
+func saveGrant(db *sql.DB, grant grantInfo, verifier string, user any) (grantInfo, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return grantInfo{}, err
@@ -93,7 +100,7 @@ func issueGrant(db *sql.DB, name, verifier string) (grantInfo, error) {
 		}
 	}
 	digest := hash(grant.Code)
-	if _, err = tx.Exec("INSERT INTO grants(hash,expires) VALUES(?,?)", digest, grant.Expires); err != nil {
+	if _, err = tx.Exec("INSERT INTO grants(hash,expires,user_id) VALUES(?,?,?)", digest, grant.Expires, user); err != nil {
 		return grantInfo{}, err
 	}
 	if _, err = tx.Exec("INSERT INTO grant_info(digest,id,name,verifier) VALUES(?,?,?,?)", digest, grant.ID, grant.Name, verifier); err != nil {
@@ -132,9 +139,10 @@ type Pair struct {
 	Platform string `json:"platform"`
 }
 type Session struct {
-	Admin bool   `json:"admin"`
-	ID    string `json:"id"`
-	Token string `json:"token"`
+	UserID string `json:"user_id"`
+	Admin  bool   `json:"admin"`
+	ID     string `json:"id"`
+	Token  string `json:"token"`
 }
 
 func (b *Bell) pair(p Pair) (Session, error) {
@@ -148,8 +156,8 @@ func (b *Bell) pair(p Pair) (Session, error) {
 	}
 	defer tx.Rollback()
 	digest := hash(p.Code)
-	var verifier string
-	if err := tx.QueryRow("SELECT verifier FROM grant_info WHERE digest=?", digest).Scan(&verifier); err != nil {
+	var verifier, user, name string
+	if err := tx.QueryRow("SELECT i.verifier,coalesce(g.user_id,''),i.name FROM grant_info i JOIN grants g ON g.hash=i.digest WHERE i.digest=?", digest).Scan(&verifier, &user, &name); err != nil {
 		return out, errors.New("invalid pairing code")
 	}
 	admin := verifier != ""
@@ -163,8 +171,20 @@ func (b *Bell) pair(p Pair) (Session, error) {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return out, errors.New("invalid or expired code")
 	}
-	out = Session{ID: random(8), Token: random(32), Admin: admin}
-	if _, err = tx.Exec("INSERT INTO devices(id,name,hash,platform) VALUES(?,?,?,?)", out.ID, p.Name, hash(out.Token), p.Platform); err != nil {
+	if admin {
+		user = ownerID
+	} else if user == "" {
+		// Codes issued by an older client or the CLI enroll a new ordinary user.
+		user = random(16)
+		if name == "CLI" {
+			name = strings.TrimSpace(p.Name)
+		}
+		if _, err = tx.Exec("INSERT INTO users(id,name,created) VALUES(?,?,?)", user, name+" · "+user[:8], now()); err != nil {
+			return out, err
+		}
+	}
+	out = Session{UserID: user, ID: random(8), Token: random(32), Admin: admin}
+	if _, err = tx.Exec("INSERT INTO devices(id,name,hash,platform,user_id) VALUES(?,?,?,?,?)", out.ID, p.Name, hash(out.Token), p.Platform, user); err != nil {
 		return Session{}, err
 	}
 	if admin {
@@ -187,7 +207,7 @@ type Send struct {
 	Body     string   `json:"body" jsonschema:"Markdown body without secrets"`
 	Channel  string   `json:"channel,omitempty" jsonschema:"Session name. Reuse for all messages in this conversation."`
 	Priority string   `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
-	Device   string   `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all paired devices."`
+	Device   string   `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all devices belonging to this user."`
 	Nonce    string   `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
 	TTL      int64    `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
 }
@@ -213,9 +233,9 @@ type Delivery struct {
 	Reply  string `json:"reply,omitempty"`
 }
 
-func (b *Bell) devices() ([]Device, error) {
+func (b *Bell) devices(user string) ([]Device, error) {
 	out := []Device{}
-	rows, err := b.db.Query("SELECT id,name,platform FROM devices ORDER BY name,id")
+	rows, err := b.db.Query("SELECT id,name,platform FROM devices WHERE user_id=? ORDER BY name,id", user)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +249,7 @@ func (b *Bell) devices() ([]Device, error) {
 	}
 	return out, rows.Err()
 }
-func (b *Bell) send(agent string, s Send) (Receipt, error) {
+func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	var out Receipt
 	switch s.Display {
 	case "live", "done":
@@ -309,7 +329,7 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 		return out, err
 	}
 	res, err = tx.Exec(`INSERT INTO deliveries(msg,device,state,due)
- SELECT ?,id,'queued',? FROM devices WHERE ?='' OR id=?`, out.ID, stamp+4, s.Device, s.Device)
+ SELECT ?,id,'queued',? FROM devices WHERE user_id=? AND (?='' OR id=?)`, out.ID, stamp+4, user, s.Device, s.Device)
 	if err != nil {
 		return out, err
 	}
@@ -331,7 +351,7 @@ func (b *Bell) send(agent string, s Send) (Receipt, error) {
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, err
 	}
-	b.signal(s.Device)
+	b.signal(user, s.Device)
 	return out, nil
 }
 

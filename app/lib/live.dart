@@ -31,8 +31,8 @@ class LiveBridge {
       'device': device,
       'tag': tag(device, m),
       'id': m['id'],
-      'title': hide ? 'WingBell · $state' : m['title'],
-      'text': hide ? '打开 WingBell 查看详情' : m['body'],
+      'title': hide ? '羽铃 · $state' : m['title'],
+      'text': hide ? '打开羽铃查看详情' : m['body'],
       'display': kind,
       'activeTask': m['task_id'] != null,
       if (!hide && kind == 'question' && m['choices'] != null)

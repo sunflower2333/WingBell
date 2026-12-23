@@ -46,3 +46,4 @@ app.*.map.json
 
 /client.json
 /out/
+/assets/ui/revision.txt

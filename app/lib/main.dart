@@ -7,7 +7,11 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'inbox.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'key_manager.dart';
+import 'user_manager.dart';
+import 'about.dart';
+import 'feather_bell.dart';
 import 'server_update.dart';
 import 'live.dart';
 
@@ -56,11 +60,33 @@ Future<void> main() async {
   } on Object {
     /* The user can pair again if the local key was lost. */
   }
-  runApp(WingBell(initial: box, palette: await SystemPalette.read()));
+  runApp(
+    WingBell(
+      initial: box,
+      showSetup: await needsSetup(box),
+      palette: await SystemPalette.read(),
+    ),
+  );
+}
+
+// Existing sessions include unpaired inboxes retained for offline reading.
+Future<bool> needsSetup(Inbox? existing) async {
+  if (existing != null) return false;
+  try {
+    return await storage.read(key: 'setupSkipped') != 'yes';
+  } on Object {
+    return true;
+  }
 }
 
 class WingBell extends StatefulWidget {
-  const WingBell({super.key, this.initial, this.palette});
+  const WingBell({
+    super.key,
+    this.initial,
+    this.palette,
+    this.showSetup = false,
+  });
+  final bool showSetup;
   final SystemPalette? palette;
   final Inbox? initial;
   @override
@@ -69,6 +95,27 @@ class WingBell extends StatefulWidget {
 
 class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   late Inbox? box;
+  late bool setup = widget.showSetup && widget.initial == null;
+
+  void acceptDevice(Inbox next) {
+    final previous = box;
+    setState(() {
+      box = next;
+      setup = false;
+    });
+    previous?.dispose();
+    next.start(first: true);
+  }
+
+  Future<void> skipSetup() async {
+    setState(() => setup = false);
+    try {
+      await storage.write(key: 'setupSkipped', value: 'yes');
+    } on Object {
+      // The inbox remains available even if storage is temporarily locked.
+    }
+  }
+
   static const taps = MethodChannel('wingbell/notificationTap');
   final navigator = GlobalKey<NavigatorState>();
   final mail = GlobalKey<_MailState>();
@@ -170,25 +217,33 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => MaterialApp(
     navigatorKey: navigator,
-    title: 'WingBell',
+    title: '羽铃',
+    locale: const Locale('zh', 'CN'),
+    supportedLocales: const [Locale('zh', 'CN')],
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
     debugShowCheckedModeBanner: false,
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    home: Mail(
-      key: mail,
-      box: box!,
-      onPair: (next) {
-        final previous = box;
-        setState(() => box = next);
-        previous?.dispose();
-        next.start(first: true);
-      },
-    ),
+    home:
+        setup
+            ? PairView(
+              previous: box!,
+              onSkip: skipSetup,
+              onPaired: acceptDevice,
+            )
+            : Mail(key: mail, box: box!, onPair: acceptDevice),
   );
 }
 
 class PairView extends StatefulWidget {
-  const PairView({super.key, required this.previous});
+  const PairView({
+    super.key,
+    required this.previous,
+    this.onSkip,
+    this.onPaired,
+  });
+  final VoidCallback? onSkip;
+  final ValueChanged<Inbox>? onPaired;
   final Inbox previous;
   @override
   State<PairView> createState() => _PairViewState();
@@ -246,7 +301,15 @@ class _PairViewState extends State<PairView> {
         name.text,
         widget.previous,
       );
-      if (mounted) Navigator.pop(context, b);
+      if (!mounted) {
+        b.dispose();
+        return;
+      }
+      if (widget.onPaired != null) {
+        widget.onPaired!(b);
+      } else {
+        Navigator.pop(context, b);
+      }
     } on Object catch (e) {
       if (mounted) {
         setState(() {
@@ -270,7 +333,19 @@ class _PairViewState extends State<PairView> {
   Widget build(BuildContext context) {
     final t = Theme.of(context), cs = t.colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('连接服务器')),
+      appBar: AppBar(
+        title: Text(widget.onSkip == null ? '连接服务器' : '配对设备'),
+        actions: [
+          if (widget.onSkip != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: TextButton(
+                onPressed: busy ? null : widget.onSkip,
+                child: const Text('跳过'),
+              ),
+            ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -280,39 +355,17 @@ class _PairViewState extends State<PairView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: cs.primary,
-                        borderRadius: BorderRadius.circular(22),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(15),
-                        child: Icon(
-                          Icons.notifications_active_rounded,
-                          size: 34,
-                          color: cs.onPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 22),
+                  const Center(child: FeatherBell(size: 88)),
+                  const SizedBox(height: 8),
                   Text(
-                    'WingBell',
+                    '羽铃',
+                    textAlign: TextAlign.center,
                     style: t.textTheme.headlineLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: -1,
                     ),
                   ),
-                  const SizedBox(height: 5),
-                  Text(
-                    '配对后，新消息会同步到本机',
-                    style: t.textTheme.titleMedium?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 24),
                   OutlinedButton.icon(
                     onPressed: busy ? null : scan,
                     icon: const Icon(Icons.qr_code_scanner),
@@ -740,7 +793,7 @@ class _MailState extends State<Mail> {
       MaterialPageRoute<void>(
         builder:
             (ctx) => Scaffold(
-              appBar: AppBar(title: const Text('设备设置')),
+              appBar: AppBar(title: const Text('设置')),
               body: SafeArea(
                 child: ListenableBuilder(
                   listenable: box,
@@ -752,108 +805,205 @@ class _MailState extends State<Mail> {
     );
   }
 
-  Widget settings(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(16),
-    children: [
-      ListTile(
-        leading: const Icon(Icons.link_rounded),
-        title: Text(box.paired ? '重新配对' : '配对设备'),
-        subtitle: Text(box.paired ? '保留本机记录并更换连接' : '扫描二维码或输入服务器地址和配对码'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: pairDevice,
-      ),
-      if (box.admin)
-        ListTile(
-          leading: const Icon(Icons.manage_accounts_outlined),
-          title: const Text('用户管理'),
-          subtitle: const Text('MCP 密钥和一次性配对码'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap:
-              () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => KeyManager(box: box)),
+  Widget settings(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget group(String title, List<Widget> items) => Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+            child: Text(
+              title,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: theme.colorScheme.primary,
               ),
-        ),
-      if (box.admin)
-        ListTile(
-          leading: const Icon(Icons.system_update_alt_rounded),
-          title: const Text('后端更新'),
-          subtitle: const Text('检查并安装最新正式版'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap:
-              () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => ServerUpdate(box: box)),
-              ),
-        ),
-      if (box.paired) ...[
-        ListTile(
-          leading: const Icon(Icons.dns_outlined),
-          title: Text(box.api.base.host),
-          subtitle: SelectableText(box.id),
-        ),
-        ListTile(
-          leading: const Icon(Icons.hub_outlined),
-          title: Text(box.online ? '实时连接正常' : '实时连接已断开'),
-          subtitle: Text(box.revoked ? '设备权限已撤销' : 'WebSocket · HTTPS'),
-        ),
-        ListTile(
-          leading: const Icon(Icons.notifications_outlined),
-          title: Text(box.push.allowed ? '系统通知已允许' : '系统通知未授权'),
-          subtitle: Text(
-            box.routes.isEmpty
-                ? '暂无可用系统推送通道，打开应用时可同步'
-                : box.routes.map((v) => v.toUpperCase()).join(' → '),
+            ),
           ),
-          onTap: () => openAppSettings(),
-        ),
-        if (Platform.isAndroid) ...[
-          ListTile(
-            leading: const Icon(Icons.track_changes_outlined),
-            title: const Text('实时更新设置'),
-            onTap: () => LiveBridge.channel.invokeMethod<void>('settings'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.quickreply_outlined),
-            title: const Text('横幅与快捷回复设置'),
-            onTap: () => LiveBridge.channel.invokeMethod<void>('alertSettings'),
+          Material(
+            color: theme.colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(22),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final (index, item) in items.indexed) ...[
+                  if (index > 0)
+                    Divider(
+                      height: 1,
+                      indent: 56,
+                      endIndent: 16,
+                      color: theme.colorScheme.outlineVariant.withValues(
+                        alpha: 0.5,
+                      ),
+                    ),
+                  item,
+                ],
+              ],
+            ),
           ),
         ],
-        SwitchListTile(
-          secondary: const Icon(Icons.visibility_off_outlined),
-          title: const Text('隐藏通知正文'),
-          subtitle: const Text('只在收件箱显示消息内容'),
-          value: box.private,
-          onChanged: (v) async {
-            setState(() => box.private = v);
-            await box.configure();
-          },
+      ),
+    );
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          children: [
+            group('设备配对', [
+              ListTile(
+                leading: const Icon(Icons.link_rounded),
+                title: Text(box.paired ? '重新配对' : '配对设备'),
+                subtitle: Text(
+                  box.paired ? '保留本机记录并更换连接' : '扫描二维码或输入服务器地址和配对码',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: pairDevice,
+              ),
+
+              if (box.paired)
+                ListTile(
+                  leading: const Icon(Icons.link_off),
+                  title: const Text('解除配对'),
+                  onTap: () => unlink(),
+                ),
+            ]),
+            if (box.connectedDevice)
+              group('账号与访问', [
+                if (box.admin)
+                  ListTile(
+                    leading: const Icon(Icons.manage_accounts_outlined),
+                    title: const Text('用户管理'),
+                    subtitle: const Text('创建用户、分发配对码'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap:
+                        () => Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => UserManager(box: box),
+                          ),
+                        ),
+                  ),
+
+                ListTile(
+                  leading: const Icon(Icons.key_rounded),
+                  title: const Text('MCP 密钥管理'),
+                  subtitle: const Text('创建和撤销我的密钥'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap:
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => KeyManager(box: box),
+                        ),
+                      ),
+                ),
+              ]),
+            if (box.paired) ...[
+              group('消息与通知', [
+                ListTile(
+                  leading: const Icon(Icons.notifications_outlined),
+                  title: Text(box.push.allowed ? '系统通知已允许' : '系统通知未授权'),
+                  subtitle: Text(
+                    box.routes.isEmpty
+                        ? '暂无可用系统推送通道，打开应用时可同步'
+                        : box.routes.map((v) => v.toUpperCase()).join(' → '),
+                  ),
+                  onTap: () => openAppSettings(),
+                ),
+                if (Platform.isAndroid) ...[
+                  ListTile(
+                    leading: const Icon(Icons.track_changes_outlined),
+                    title: const Text('实时更新设置'),
+                    onTap:
+                        () => LiveBridge.channel.invokeMethod<void>('settings'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.quickreply_outlined),
+                    title: const Text('横幅与快捷回复设置'),
+                    onTap:
+                        () => LiveBridge.channel.invokeMethod<void>(
+                          'alertSettings',
+                        ),
+                  ),
+                ],
+                SwitchListTile(
+                  secondary: const Icon(Icons.visibility_off_outlined),
+                  title: const Text('隐藏通知正文'),
+                  subtitle: const Text('只在收件箱显示消息内容'),
+                  value: box.private,
+                  onChanged: (v) async {
+                    setState(() => box.private = v);
+                    await box.configure();
+                  },
+                ),
+
+                ListTile(
+                  leading: const Icon(Icons.sync),
+                  title: const Text('重新检测推送通道'),
+                  onTap: () => box.push.register(prompt: true),
+                ),
+              ]),
+              group('服务器', [
+                if (box.admin)
+                  ListTile(
+                    leading: const Icon(Icons.system_update_alt_rounded),
+                    title: const Text('后端更新'),
+                    subtitle: const Text('检查并安装最新正式版'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap:
+                        () => Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => ServerUpdate(box: box),
+                          ),
+                        ),
+                  ),
+
+                ListTile(
+                  leading: const Icon(Icons.dns_outlined),
+                  title: Text(box.api.base.toString()),
+                  subtitle: SelectableText(box.id),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.hub_outlined),
+                  title: Text(box.online ? '实时连接正常' : '实时连接已断开'),
+                  subtitle: Text(box.revoked ? '设备权限已撤销' : 'WebSocket · HTTPS'),
+                ),
+              ]),
+            ],
+            if (box.archives.isNotEmpty)
+              group('本机历史', [
+                for (final info in box.archives)
+                  ListTile(
+                    leading: const Icon(Icons.history_rounded),
+                    title: Text(Uri.parse(info['url']).host),
+                    subtitle: Text(info['id']),
+                    onTap: () => openArchive(info),
+                  ),
+              ]),
+            group('应用', [
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('关于'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap:
+                    () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const AboutFeatherBell(),
+                      ),
+                    ),
+              ),
+            ]),
+          ],
         ),
-        const Divider(),
-        ListTile(
-          leading: const Icon(Icons.sync),
-          title: const Text('重新检测推送通道'),
-          onTap: () => box.push.register(prompt: true),
-        ),
-        ListTile(
-          leading: const Icon(Icons.link_off),
-          title: const Text('解除配对'),
-          onTap: () => unlink(),
-        ),
-      ],
-      if (box.archives.isNotEmpty) ...[
-        const Divider(),
-        const ListTile(title: Text('本机历史')),
-        for (final info in box.archives)
-          ListTile(
-            leading: const Icon(Icons.history_rounded),
-            title: Text(Uri.parse(info['url']).host),
-            subtitle: Text(info['id']),
-            onTap: () => openArchive(info),
-          ),
-      ],
-    ],
-  );
+      ),
+    );
+  }
+
   void selectSession(String name) {
     Navigator.pop(context);
     setState(() {
@@ -890,10 +1040,10 @@ class _MailState extends State<Mail> {
               padding: const EdgeInsets.fromLTRB(24, 26, 20, 22),
               child: Row(
                 children: [
-                  Icon(Icons.notifications_active_rounded, color: cs.primary),
+                  const FeatherBell(size: 40),
                   const SizedBox(width: 12),
                   Text(
-                    'WingBell',
+                    '羽铃',
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),
@@ -970,7 +1120,7 @@ class _MailState extends State<Mail> {
             if (widget.archived)
               ListTile(
                 leading: const Icon(Icons.arrow_back),
-                title: const Text('返回设备设置'),
+                title: const Text('返回设置'),
                 onTap: () {
                   Navigator.pop(context);
                   Navigator.pop(context);
@@ -983,7 +1133,7 @@ class _MailState extends State<Mail> {
                   vertical: 6,
                 ),
                 leading: const Icon(Icons.tune_rounded),
-                title: const Text('设备设置'),
+                title: const Text('设置'),
                 subtitle: Text(
                   !box.paired
                       ? '未配对'
@@ -1017,49 +1167,58 @@ class _MailState extends State<Mail> {
       return '${d.year == today.year ? '' : '${d.year}年'}${d.month}月${d.day}日';
     }
 
-    Widget row(BuildContext context, int i) {
-      if (found.isEmpty) {
-        return Padding(
-          padding: const EdgeInsets.only(top: 110),
-          child: Column(
-            children: [
-              Icon(
-                query.isNotEmpty
-                    ? Icons.search_off_rounded
-                    : Icons.inbox_outlined,
-                size: 52,
-                color: cs.primary,
+    if (found.isEmpty) {
+      final filtering = query.isNotEmpty;
+      final hint =
+          filtering
+              ? '换个关键词试试'
+              : widget.archived
+              ? null
+              : box.connectedDevice
+              ? '下拉刷新'
+              : '配对设备以获取消息';
+      final empty = CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Align(
+              alignment: const Alignment(0, -0.18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    filtering ? Icons.search_off_rounded : Icons.inbox_outlined,
+                    size: 56,
+                    color: cs.primary,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    filtering ? '没有找到匹配的消息' : '收件箱为空',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  if (hint != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      hint,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 16),
-              Text(
-                query.isNotEmpty
-                    ? '没有找到匹配的消息'
-                    : session == null
-                    ? (box.paired ? '等待第一条消息' : '本机暂无消息')
-                    : '这个收件箱已清空',
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                query.isNotEmpty
-                    ? '换个关键词试试'
-                    : !box.paired && !widget.archived
-                    ? '在设备设置中配对后即可接收新消息'
-                    : '从左边缘向右滑动，切换会话',
-                style: TextStyle(color: cs.onSurfaceVariant),
-              ),
-              if (!box.paired && !widget.archived && query.isEmpty) ...[
-                const SizedBox(height: 18),
-                FilledButton.tonalIcon(
-                  onPressed: openSettings,
-                  icon: const Icon(Icons.tune_rounded),
-                  label: const Text('设备设置'),
-                ),
-              ],
-            ],
+            ),
           ),
-        );
-      }
+        ],
+      );
+      return box.connectedDevice && !widget.archived
+          ? RefreshIndicator(onRefresh: box.sync, child: empty)
+          : empty;
+    }
+
+    Widget row(BuildContext context, int i) {
       final m = found[i], isNew = m['read'] != true;
       final selected = _selected.contains(m['id']);
       final focused = replying == m['id'];
@@ -1214,7 +1373,7 @@ class _MailState extends State<Mail> {
               ),
             SliverList.builder(
               key: center,
-              itemCount: found.isEmpty ? 1 : found.length - split,
+              itemCount: found.length - split,
               itemBuilder: (context, i) => row(context, split + i),
             ),
             const SliverToBoxAdapter(child: SizedBox(height: 20)),
@@ -1367,7 +1526,7 @@ class _MailState extends State<Mail> {
                     actions: [
                       if (widget.archived)
                         IconButton(
-                          tooltip: '返回设备设置',
+                          tooltip: '返回设置',
                           onPressed: () => Navigator.pop(context),
                           icon: const Icon(Icons.close),
                         ),

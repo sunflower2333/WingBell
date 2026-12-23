@@ -63,8 +63,8 @@ func (b *Bell) dispatch(ctx context.Context) (bool, error) {
 	}
 	n := Notice{id, s.Title, s.Body, s.Priority, expires - stamp}
 	if private {
-		n.Title = "WingBell"
-		n.Body = "New message"
+		n.Title = "羽铃"
+		n.Body = "收到一条新消息"
 	}
 	state, path := "sync_only", ""
 	due := stamp
@@ -74,7 +74,8 @@ func (b *Bell) dispatch(ctx context.Context) (bool, error) {
 			continue
 		}
 		var active int
-		if err = b.db.QueryRow("SELECT COUNT(*) FROM deliveries WHERE msg=? AND device=? AND state='queued'", id, device).Scan(&active); err != nil {
+		if err = b.db.QueryRow(`SELECT COUNT(*) FROM deliveries d JOIN devices v ON d.device=v.id
+ WHERE d.msg=? AND d.device=? AND d.state='queued' AND v.tokens=? AND v.private=?`, id, device, tokens, private).Scan(&active); err != nil {
 			return false, err
 		}
 		if active == 0 {

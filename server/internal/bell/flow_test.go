@@ -69,9 +69,17 @@ func (f *fixture) phone() Session {
 	}
 	return s
 }
+func (f *fixture) ownerPhone() Session {
+	f.Helper()
+	if err := f.b.configureAdmin(adminSecret); err != nil {
+		f.Fatal(err)
+	}
+	return loginDevice(f.T, f)
+}
+
 func TestLiveTaskAndPrivateReply(t *testing.T) {
 	f := setup(t)
-	d := f.phone()
+	d := f.ownerPhone()
 	other := f.phone()
 	send := func(display, task string, progress int) int64 {
 		msg := Send{Title: "Build", Body: "Building", Display: display, Task: task, Device: d.ID, Progress: progress}
@@ -139,7 +147,7 @@ func TestLiveTaskAndPrivateReply(t *testing.T) {
 
 func TestMCPToInbox(t *testing.T) {
 	f := setup(t)
-	d := f.phone()
+	d := f.ownerPhone()
 	f.call("POST", "/mcp", d.Token, "{}", 401)
 	f.call("GET", "/v1/messages", first, "", 401)
 	f.call("POST", "/v1/messages", d.Token, "{}", 401)
@@ -198,12 +206,12 @@ func TestMCPToInbox(t *testing.T) {
 func TestProviderFallbackAndPrivacy(t *testing.T) {
 	for _, result := range []Result{Accepted, Rejected, Uncertain, Retry} {
 		f := setup(t)
-		d := f.phone()
+		d := f.ownerPhone()
 		other := f.phone()
 		var sent []string
 		for _, provider := range []string{"xiaomi", "oppo", "huawei", "vivo", "honor", "fcm"} {
 			f.b.providers[provider] = func(_ context.Context, token string, n Notice) Result {
-				if n.Title != "WingBell" || n.Body != "New message" {
+				if n.Title != "羽铃" || n.Body != "收到一条新消息" {
 					t.Fatal("private payload leaked")
 				}
 				sent = append(sent, token)
@@ -215,12 +223,12 @@ func TestProviderFallbackAndPrivacy(t *testing.T) {
 		}
 		f.call("PUT", "/v1/device", d.Token, `{"tokens":{"xiaomi":"primary","fcm":"secondary"}}`, 200)
 		input := Send{Title: "secret", Body: "private", Device: d.ID, Nonce: "fixed"}
-		receipt, e := f.b.send("alpha", input)
+		receipt, e := f.b.send(ownerID, "alpha", input)
 		if e != nil {
 			t.Fatal(e)
 		}
 		input.Body = "different"
-		if _, e = f.b.send("alpha", input); e == nil {
+		if _, e = f.b.send(ownerID, "alpha", input); e == nil {
 			t.Fatal("allowed conflicting reuse")
 		}
 		if all, e := f.b.inbox(other.ID, 0); e != nil || len(all) != 0 {
@@ -248,7 +256,7 @@ func TestProviderFallbackAndPrivacy(t *testing.T) {
 }
 func TestTTLAndAcknowledgmentCancelPush(t *testing.T) {
 	f := setup(t)
-	d := f.phone()
+	d := f.ownerPhone()
 	f.call("POST", "/v1/messages", first, `{"title":"ping","body":"test"}`, 202)
 	f.call("POST", "/v1/ack", d.Token, `{"ids":[1],"state":"received"}`, 204)
 	f.b.db.Exec("UPDATE deliveries SET due=0")

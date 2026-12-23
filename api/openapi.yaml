@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: WingBell personal inbox
   version: 0.1.0
-  description: A single owner's agents can send to paired devices. Device credentials cannot send messages.
+  description: Each key can deliver only to devices paired to its user. Device credentials cannot send messages.
 servers:
   - url: https://push.example.com
 paths:
@@ -68,7 +68,7 @@ paths:
         '401': {description: Invalid device}
         '403': {description: Administrator device required}
     post:
-      summary: Issue a single-use ordinary device code for ten minutes
+      summary: Issue a ten-minute code that creates a new ordinary user on redemption
       security: [{adminDevice: []}]
       requestBody:
         required: true
@@ -107,9 +107,149 @@ paths:
         '401': {description: Invalid device}
         '403': {description: Administrator device required}
         '404': {description: Unknown code}
+  /v1/admin/users:
+    get:
+      summary: List ordinary users and their device and active invitation counts
+      security: [{adminDevice: []}]
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/UserInfo'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+    post:
+      summary: Create an ordinary user
+      security: [{adminDevice: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '201':
+          description: Newly created user
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserInfo'}
+        '400': {description: Invalid name}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '409': {description: Name already taken}
+  /v1/admin/users/{user}:
+    delete:
+      summary: Delete the user and revoke all of their devices, keys and invitations
+      parameters:
+        - {in: path, name: user, required: true, schema: {type: string}}
+      security: [{adminDevice: []}]
+      responses:
+        '204': {description: Deleted}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '404': {description: Unknown user}
+  /v1/admin/users/{user}/codes:
+    parameters:
+      - {in: path, name: user, required: true, schema: {type: string}}
+    get:
+      summary: Reopen this user's active one-use invitations
+      security: [{adminDevice: []}]
+      responses:
+        '200':
+          description: Unused codes in reverse creation order
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Invitation'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '404': {description: Unknown user}
+    post:
+      summary: Issue a ten-minute invitation for one additional device
+      security: [{adminDevice: []}]
+      responses:
+        '201':
+          description: Encode the full HTTPS base URL and this code as JSON in the QR
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Invitation'}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '404': {description: Unknown user}
+  /v1/admin/users/{user}/codes/{id}:
+    delete:
+      summary: Revoke one pending invitation
+      security: [{adminDevice: []}]
+      parameters:
+        - {in: path, name: user, required: true, schema: {type: string}}
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Revoked}
+        '401': {description: Invalid device}
+        '403': {description: Administrator device required}
+        '404': {description: Unknown invitation}
+  /v1/keys:
+    get:
+      summary: List the current user's MCP and HTTP key metadata
+      security: [{device: []}]
+      responses:
+        '200':
+          description: Most recent keys first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/KeyInfo'}
+        '401': {description: Invalid device}
+    post:
+      summary: Create a personal client key
+      security: [{device: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 64}
+      responses:
+        '201':
+          description: The only response containing the secret
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/KeyInfo'}
+                  - type: object
+                    required: [key]
+                    properties:
+                      key: {type: string}
+        '400': {description: Invalid key name}
+        '401': {description: Invalid device}
+  /v1/keys/{id}:
+    delete:
+      summary: Revoke a personal client key immediately
+      security: [{device: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Revoked}
+        '401': {description: Invalid device}
+        '404': {description: Unknown key}
   /v1/admin/keys:
     get:
-      summary: List MCP and HTTP key metadata
+      deprecated: true
+      summary: List the current user's MCP and HTTP key metadata
       security: [{adminDevice: []}]
       responses:
         '200':
@@ -122,7 +262,8 @@ paths:
         '401': {description: Invalid device}
         '403': {description: Administrator device required}
     post:
-      summary: Create a client key
+      deprecated: true
+      summary: Create a personal client key
       security: [{adminDevice: []}]
       requestBody:
         required: true
@@ -151,7 +292,8 @@ paths:
         '403': {description: Administrator device required}
   /v1/admin/keys/{id}:
     delete:
-      summary: Revoke a client key immediately
+      deprecated: true
+      summary: Revoke a personal client key immediately
       security: [{adminDevice: []}]
       parameters:
         - {in: path, name: id, required: true, schema: {type: string}}
@@ -181,9 +323,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [id, token, admin]
+                required: [id, token, admin, user_id]
                 properties:
                   id: {type: string}
+                  user_id: {type: string}
                   token: {type: string}
                   admin: {type: boolean, description: Server-assigned administrator role}
         '403': {description: Invalid or expired code}
@@ -217,7 +360,7 @@ paths:
                 type: object
                 properties:
                   routes: {type: array, items: {type: string}}
-                  admin: {type: boolean, description: Current key management permission}
+                  admin: {type: boolean, description: Current administrator role}
     delete:
       summary: Revoke the calling device
       security: [{device: []}]
@@ -225,7 +368,7 @@ paths:
         '204': {description: Removed}
   /v1/devices:
     get:
-      summary: List paired device IDs, names and platforms
+      summary: List paired device IDs, names and platforms for the key owner
       security: [{agent: []}]
       responses:
         '200':
@@ -366,6 +509,21 @@ components:
     agent: {type: http, scheme: bearer, description: Per-agent API key}
     device: {type: http, scheme: bearer, description: Token returned during pairing}
   schemas:
+    UserInfo:
+      type: object
+      required: [id, name, devices, codes]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        devices: {type: integer, minimum: 0}
+        codes: {type: integer, minimum: 0}
+    Invitation:
+      allOf:
+        - {$ref: '#/components/schemas/CodeInfo'}
+        - type: object
+          required: [code]
+          properties:
+            code: {type: string, pattern: '^[a-f0-9]{32}$'}
     CodeInfo:
       type: object
       required: [id, name, expires, admin]
@@ -399,6 +557,6 @@ components:
           items: {type: string, minLength: 1, maxLength: 16}
         progress: {type: integer, minimum: 0, maximum: 100, description: Percentage for live events}
         priority: {type: string, enum: [normal, high, urgent], default: normal}
-        device_id: {type: string, description: Defaults to all currently paired devices}
+        device_id: {type: string, description: Defaults to all currently paired devices of the key owner}
         ttl_seconds: {type: integer, minimum: 1, maximum: 2592000, description: Defaults to 900 for active tasks and 604800 otherwise}
-        idempotency_key: {type: string, description: Stable per-agent event ID, max 128 bytes}
+        idempotency_key: {type: string, description: Stable event ID for this key up to 128 bytes}

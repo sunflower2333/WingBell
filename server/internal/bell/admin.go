@@ -1,15 +1,14 @@
 package bell
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"github.com/skip2/go-qrcode"
 	"net/http"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/skip2/go-qrcode"
 	"golang.org/x/time/rate"
 )
 
@@ -23,39 +22,40 @@ type keyInfo struct {
 // A key's display name never grants access to another key's history.
 type apiKey struct {
 	keyInfo
+	user    string
 	owner   string
 	limit   *rate.Limiter
 	handler http.Handler
 }
 
-func (b *Bell) register(info keyInfo, digest string) {
+func (b *Bell) register(info keyInfo, digest, user string) {
 	owner := "key:" + info.ID
 	if info.Legacy {
 		owner = info.Name
 	}
-	b.keys[digest] = &apiKey{info, owner, rate.NewLimiter(2, 20), b.mcpHandler(owner)}
+	b.keys[digest] = &apiKey{info, user, owner, rate.NewLimiter(2, 20), b.mcpHandler(user, owner)}
 }
 
 func (b *Bell) loadKeys(agents map[string]string) error {
-	rows, err := b.db.Query("SELECT id,name,digest,created FROM api_keys")
+	rows, err := b.db.Query("SELECT id,name,digest,created,user_id FROM api_keys")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var info keyInfo
-		var digest string
-		if err := rows.Scan(&info.ID, &info.Name, &digest, &info.Created); err != nil {
+		var digest, user string
+		if err := rows.Scan(&info.ID, &info.Name, &digest, &info.Created, &user); err != nil {
 			return err
 		}
-		b.register(info, digest)
+		b.register(info, digest, user)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for name, secret := range agents {
 		digest := hash(secret)
-		if name == "" || len(name) > 64 || len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") || b.keys[digest] != nil {
+		if strings.HasPrefix(name, "key:") || name == "" || len(name) > 64 || len(secret) < 32 || strings.ContainsAny(secret, " \t\r\n") || b.keys[digest] != nil {
 			return errors.New("use distinct agent keys of at least 32 characters")
 		}
 		var blocked bool
@@ -63,17 +63,19 @@ func (b *Bell) loadKeys(agents map[string]string) error {
 			return err
 		}
 		if !blocked {
-			b.register(keyInfo{ID: "env-" + digest[:16], Name: name, Legacy: true}, digest)
+			b.register(keyInfo{ID: "env-" + digest[:16], Name: name, Legacy: true}, digest, ownerID)
 		}
 	}
 	return nil
 }
 
-func (b *Bell) listKeys(w http.ResponseWriter, r *http.Request) {
+func (b *Bell) listKeys(w http.ResponseWriter, r *http.Request, user string) {
 	b.keysMu.RLock()
 	keys := make([]keyInfo, 0, len(b.keys))
 	for _, k := range b.keys {
-		keys = append(keys, k.keyInfo)
+		if k.user == user {
+			keys = append(keys, k.keyInfo)
+		}
 	}
 	b.keysMu.RUnlock()
 	sort.Slice(keys, func(i, j int) bool {
@@ -85,16 +87,9 @@ func (b *Bell) listKeys(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, keys)
 }
 
-func (b *Bell) createKey(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Name string `json:"name"`
-	}
-	if !decode(r, &input) {
-		fail(w, 400, "invalid request")
-		return
-	}
-	name := strings.TrimSpace(input.Name)
-	if name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+func (b *Bell) createKey(w http.ResponseWriter, r *http.Request, user string) {
+	name := readName(r)
+	if name == "" {
 		fail(w, 400, "invalid name")
 		return
 	}
@@ -102,9 +97,9 @@ func (b *Bell) createKey(w http.ResponseWriter, r *http.Request) {
 	digest := hash(secret)
 	info := keyInfo{ID: random(32), Name: name, Created: now()}
 	b.keysMu.Lock()
-	_, err := b.db.ExecContext(r.Context(), "INSERT INTO api_keys(id,name,digest,created) VALUES(?,?,?,?)", info.ID, name, digest, info.Created)
+	_, err := b.db.ExecContext(r.Context(), "INSERT INTO api_keys(id,name,digest,created,user_id) VALUES(?,?,?,?,?)", info.ID, name, digest, info.Created, user)
 	if err == nil {
-		b.register(info, digest)
+		b.register(info, digest, user)
 	}
 	b.keysMu.Unlock()
 	if err != nil {
@@ -117,12 +112,12 @@ func (b *Bell) createKey(w http.ResponseWriter, r *http.Request) {
 	}{info, secret})
 }
 
-func (b *Bell) revokeKey(w http.ResponseWriter, r *http.Request) {
+func (b *Bell) revokeKey(w http.ResponseWriter, r *http.Request, user string) {
 	id := r.PathValue("id")
 	b.keysMu.Lock()
 	defer b.keysMu.Unlock()
 	for digest, k := range b.keys {
-		if k.ID != id {
+		if k.user != user || k.ID != id {
 			continue
 		}
 		var err error
@@ -150,16 +145,41 @@ func (b *Bell) configureAdmin(token string) error {
 			return errors.New("WINGBELL_ADMIN_TOKEN must contain 32 to 512 printable ASCII characters without spaces")
 		}
 		b.adminDigest = hash(token)
+		key := sha256.Sum256([]byte("wingbell/invites/v1/" + token))
+		b.inviteKey = key[:]
 		if b.keys[b.adminDigest] != nil {
 			return errors.New("use a separate admin token, distinct from agent keys")
 		}
 	}
-	// Rotation permanently removes the role. The inbox stays paired as an ordinary device.
-	if _, err := b.db.Exec("DELETE FROM grants WHERE hash IN (SELECT digest FROM grant_info WHERE verifier<>'' AND verifier<>?)", b.adminDigest); err != nil {
+	// A rotated administrator must not retain access to the owner's keys.
+	tx, err := b.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := b.db.Exec("DELETE FROM admin_devices WHERE verifier<>?", b.adminDigest)
-	return err
+	defer tx.Rollback()
+	if _, err = tx.Exec("CREATE TABLE IF NOT EXISTS invite_config(id INTEGER PRIMARY KEY,verifier TEXT NOT NULL)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM grants WHERE user_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM invite_config WHERE verifier=?)", b.adminDigest); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT OR REPLACE INTO invite_config VALUES(1,?)", b.adminDigest); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM grants WHERE hash IN (SELECT digest FROM grant_info WHERE verifier<>'' AND verifier<>?)", b.adminDigest); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO users(id,name,created)
+ SELECT id,name||' · '||id,unixepoch() FROM devices WHERE id IN(SELECT device FROM admin_devices WHERE verifier<>?)`, b.adminDigest); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE devices SET user_id=id WHERE id IN(SELECT device FROM admin_devices WHERE verifier<>?)", b.adminDigest); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM admin_devices WHERE verifier<>?", b.adminDigest); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // BootstrapCode is called once before accepting connections.
@@ -214,15 +234,8 @@ func (b *Bell) listCodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bell) createCode(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Name string `json:"name"`
-	}
-	if !decode(r, &input) {
-		fail(w, 400, "invalid request")
-		return
-	}
-	name := strings.TrimSpace(input.Name)
-	if name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	name := readName(r)
+	if name == "" {
 		fail(w, 400, "invalid name")
 		return
 	}

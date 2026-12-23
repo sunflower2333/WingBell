@@ -207,11 +207,31 @@ class Inbox extends ChangeNotifier {
     String method, {
     String? name,
     String? keyId,
-    bool codes = false,
   }) async {
-    if (!admin) throw ApiError(403);
-    final root = codes ? '/v1/admin/codes' : '/v1/admin/keys';
-    final path = keyId == null ? root : '$root/${Uri.encodeComponent(keyId)}';
+    if (!connectedDevice) throw ApiError(401);
+    final path =
+        keyId == null ? '/v1/keys' : '/v1/keys/${Uri.encodeComponent(keyId)}';
+    try {
+      return await api.call(method, path, name == null ? null : {'name': name});
+    } on ApiError catch (e) {
+      _checkError(e);
+      rethrow;
+    }
+  }
+
+  Future<dynamic> manageUsers(
+    String method, {
+    String? name,
+    String? userId,
+    bool codes = false,
+    String? codeId,
+  }) {
+    final path = [
+      '/v1/admin/users',
+      if (userId != null) Uri.encodeComponent(userId),
+      if (codes) 'codes',
+      if (codeId != null) Uri.encodeComponent(codeId),
+    ].join('/');
     return _adminCall(method, path, name == null ? null : {'name': name});
   }
 

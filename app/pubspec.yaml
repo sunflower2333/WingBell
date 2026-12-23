@@ -1,12 +1,18 @@
 name: wingbell
 description: A private inbox for agent notifications.
 publish_to: none
-version: 0.1.0+1
+version: 0.0.1+2
 environment:
   sdk: '>=3.7.0 <4.0.0'
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  package_info_plus: ^8.3.0
+  url_launcher: ^6.3.1
+  flutter_svg: ^2.0.17
+  qr_flutter: ^4.1.0
   flutter_secure_storage: ^9.2.4
   flutter_markdown: 0.7.7+1
   mobile_scanner: 6.0.11
@@ -25,6 +31,8 @@ dev_dependencies:
   flutter_lints: ^5.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/ui/
 # Android placeholders are overridden by app-specific manifest metadata at build time.
 honor_push:
   app_id: '0'

@@ -1,10 +1,24 @@
 import java.util.Base64
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Refresh before each assemble, including IDE and local builds.
+val stampRevision = tasks.register<Exec>("stampRevision") {
+    val sdk = Properties().apply {
+        rootProject.file("local.properties").inputStream().use { load(it) }
+    }.getProperty("flutter.sdk")
+    val dart = if (System.getProperty("os.name").startsWith("Windows")) "dart.exe" else "dart"
+    workingDir(rootProject.projectDir.parentFile)
+    commandLine("$sdk/bin/cache/dart-sdk/bin/$dart", "tool/revision.dart")
+}
+tasks.matching { it.name.startsWith("compileFlutterBuild") }.configureEach {
+    dependsOn(stampRevision)
 }
 
 val clientSettings = (project.findProperty("dart-defines") as? String).orEmpty()
