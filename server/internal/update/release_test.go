@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,83 +23,48 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func releaseRedirect(location string) *http.Response {
-	return &http.Response{
-		StatusCode: http.StatusFound,
-		Header:     http.Header{"Location": []string{location}},
-		Body:       http.NoBody,
-	}
-}
-
-func TestCurrentReleaseNeedsOnlyOneHeadRequest(t *testing.T) {
-	m := New("v0.1.1", t.TempDir(), func() { t.Error("unexpected restart") })
-	requests := 0
-	m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
-		requests++
-		if r.Method != http.MethodHead || r.URL.String() != "https://github.com/sunflower2333/WingBell/releases/latest" {
-			t.Fatalf("unexpected lookup: %s %s", r.Method, r.URL)
-		}
-		res := releaseRedirect("/" + repo + "/releases/tag/v0.1.1")
-		res.Request = r
-		return res, nil
-	})
-	for _, path := range []string{"/v1/admin/update?check=1", "/v1/admin/update"} {
-		w := httptest.NewRecorder()
-		m.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-		if w.Code != 200 || m.Status().State != "current" || requests != 1 {
-			t.Fatalf("status %d, %s, %d requests", w.Code, w.Body, requests)
-		}
-	}
-}
-
-func TestRejectInvalidReleaseRedirects(t *testing.T) {
-	m := New("v0.1.0", t.TempDir(), func() {})
-	for _, location := range []string{
-		"", "https://other.example/" + repo + "/releases/tag/v1.0.0",
-		"https://github.com/someone/another/releases/tag/v1.0.0",
-		releasesURL + "/tag/v1.0.0-rc.1", releasesURL + "/tag/v1.0.0?asset=1", releasesURL + "/tag/v1.0.0/other",
+func TestGitHubReleaseAuthentication(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, auth string
+	}{
+		{"anonymous", "", ""},
+		{"blank", " \t", ""},
+		{"authenticated", " test-only-token\n", "Bearer test-only-token"},
 	} {
-		m.client.Transport = transport(func(*http.Request) (*http.Response, error) {
-			return releaseRedirect(location), nil
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GH_TOKEN", tc.token)
+			m := New("v0.1.1", t.TempDir(), func() {})
+			calls := 0
+			m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method != http.MethodGet || r.URL.String() != "https://api.github.com/repos/sunflower2333/WingBell/releases/latest" {
+					t.Fatal("unexpected release endpoint")
+				}
+				if r.Header.Get("Authorization") != tc.auth || r.Header.Get("Accept") != "application/vnd.github+json" {
+					t.Fatal("unexpected release request headers")
+				}
+				return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+			})
+			w := httptest.NewRecorder()
+			m.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/admin/update?check=1", nil))
+			if calls != 1 || w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "test-only-token") {
+				t.Fatal("failed API request was retried or exposed credentials")
+			}
 		})
-		if _, err := m.latest(context.Background()); err == nil {
-			t.Errorf("accepted location %q", location)
-		}
 	}
 }
 
-func TestRejectMissingOrAmbiguousChecksums(t *testing.T) {
-	m := New("v0.1.0", t.TempDir(), func() {})
-	name := "wingbell-linux-" + runtime.GOARCH + ".tar.gz"
-	line := strings.Repeat("0", 64) + "  " + name + "\n"
-	for _, body := range []string{"", "broken  " + name, strings.Repeat("g", 64) + "  " + name, line + line, line + strings.Repeat(" ", manifestLimit), strings.Replace(line, name, "other.tar.gz", 1)} {
-		m.client.Transport = transport(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})
-		if _, err := m.verifiedAsset(context.Background(), "v0.1.1"); err == nil {
-			t.Fatal("accepted bad checksum file")
-		}
-	}
-}
-
-func TestArchiveRequiresBoundedMatchingLength(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	m := New("v0.1.0", dir, func() {})
-	blob := archive(t, "wingbell")
-	a := asset{name: "wingbell-linux-" + runtime.GOARCH + ".tar.gz", digest: fmt.Sprintf("%x", sha256.Sum256(blob))}
-	for _, size := range []int64{-1, 0, int64(len(blob)) - 1, int64(len(blob)) + 1, limit + 1} {
-		m.client.Transport = transport(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(blob)), ContentLength: size}, nil
-		})
-		if err := m.stage("v0.1.1", a); err == nil {
-			t.Fatalf("accepted invalid archive length %d", size)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "pending")); !os.IsNotExist(err) {
-		t.Fatal("invalid archive was staged")
+func TestAuthenticatedMetadataCannotRedirect(t *testing.T) {
+	t.Setenv("GH_TOKEN", "test-only-token")
+	m := New("v0.1.1", t.TempDir(), func() {})
+	calls := 0
+	m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusFound, Body: http.NoBody,
+			Header: http.Header{"Location": {"https://github.com/" + repo + "/releases/latest"}}}, nil
+	})
+	if _, _, err := m.latest(context.Background()); err == nil || calls != 1 {
+		t.Fatal("release API redirect was accepted")
 	}
 }
 
@@ -123,6 +89,7 @@ func archive(t *testing.T, names ...string) []byte {
 }
 
 func TestInstall(t *testing.T) {
+	t.Setenv("GH_TOKEN", "test-only-token")
 	for _, bad := range []bool{false, true} {
 		dir := t.TempDir()
 		if err := os.Chmod(dir, 0700); err != nil {
@@ -132,23 +99,31 @@ func TestInstall(t *testing.T) {
 		m := New("v1.9.2", dir, func() { restart <- true })
 		blob := archive(t, "wingbell")
 		name := "wingbell-linux-" + runtime.GOARCH + ".tar.gz"
-		digest := fmt.Sprintf("%x", sha256.Sum256(blob))
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(blob))
 		if bad {
-			digest = strings.Repeat("0", 64)
+			digest = "sha256:" + strings.Repeat("0", 64)
 		}
+		meta, _ := json.Marshal(release{Tag: "v1.10.0", Assets: []asset{{name, digest, int64(len(blob))}}})
 		m.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 			var body []byte
+			if r.URL.String() != latestURL && r.Header.Get("Authorization") != "" {
+				t.Error("credential sent to asset server")
+			}
 			switch r.URL.String() {
 			case latestURL:
-				return releaseRedirect(releasesURL + "/tag/v1.10.0"), nil
-			case releasesURL + "/download/v1.10.0/SHA256SUMS":
-				body = []byte(strings.Repeat("0", 64) + "  other.tar.gz\n" + digest + "  " + name + "\n")
+				if r.Header.Get("Authorization") != "Bearer test-only-token" {
+					t.Error("missing GitHub token on release lookup")
+				}
+				body = meta
 			case "https://github.com/" + repo + "/releases/download/v1.10.0/" + name:
+				return &http.Response{StatusCode: http.StatusFound, Body: http.NoBody,
+					Header: http.Header{"Location": {"https://release-assets.githubusercontent.com/archive"}}}, nil
+			case "https://release-assets.githubusercontent.com/archive":
 				body = blob
 			default:
 				return nil, fmt.Errorf("unexpected URL")
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}, nil
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
 		})
 		call := func(method, query string, code int) {
 			w := httptest.NewRecorder()

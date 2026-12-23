@@ -31,6 +31,7 @@ Generate the administrator secret once. Replace the example URL before starting 
 WINGBELL_ADMIN_TOKEN=$key
 WINGBELL_PUBLIC_URL=https://push.example.com
 WINGBELL_TAG=main
+GH_TOKEN=
 EOF
 )
 ```
@@ -42,6 +43,7 @@ Compose reads `.env` automatically in this directory. Exported shell variables t
 | `WINGBELL_ADMIN_TOKEN` | Required by Compose. Keep it stable across upgrades. See [administrator secret rotation](#administrator-secret-rotation) before changing it. |
 | `WINGBELL_PUBLIC_URL` | Base URL embedded in device QR codes. Leave empty to skip automatic enrollment. |
 | `WINGBELL_TAG` | The example uses the development image `main`. The default `latest` tracks stable image releases. For production, select a published stable tag from GHCR. |
+| `GH_TOKEN` | Optional GitHub token for backend release checks. Leave empty for anonymous access. Keep the value in the server environment, outside the app and source control. |
 | `WINGBELL_DISABLE_UPDATES` | Defaults to `0`, allowing administrators to start updates from the app. Set to `1` to run only the executable bundled with the image. |
 | `WINGBELL_DATA` | Defaults to a Docker named volume. For a bind mount, set a directory path and prepare its [permissions](#backup-and-restore) before starting. |
 | `BIND_IP`, `BIND_PORT` | The published port defaults to host loopback. If the proxy runs elsewhere, bind a private interface and restrict access to the proxy. |
@@ -157,11 +159,21 @@ If the administrator secret changes, recreate the container with the new environ
 
 In-app updates are enabled by default. An administrator opens **设置 → 后端更新** and confirms installation. Ordinary devices and MCP keys cannot install updates. Only newer stable [GitHub Releases](https://github.com/sunflower2333/WingBell/releases) are eligible. Pushing a branch alone does not publish an in-app update.
 
-The connection drops briefly during activation. The launcher prefers a newer installed worker in `/data/.wingbell-updates` across container replacements. Check the running version in the app, as it can differ from the version bundled with the image.
+The connection drops briefly during activation. In-app updates replace the worker in `/data/.wingbell-updates` and leave the Docker image and `WINGBELL_TAG` unchanged. Keep the same data volume across container replacements. The launcher runs the installed worker when its version is newer than the bundled one. Check the running version in the app.
+
+### GitHub authentication for backend updates
+
+To avoid the [anonymous REST API quota shared by an outbound IP](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), set `GH_TOKEN` in the server's private `.env` or process environment. A fine-grained personal access token with read access to public repository contents is sufficient for the [latest release endpoint](https://docs.github.com/en/rest/releases/releases#get-the-latest-release). WingBell sends it only to that endpoint. It does not send the token to the phone or attach it to asset downloads. A rejected token causes the check to fail without retrying anonymously.
+
+For existing Compose installations, make sure the service's `environment` includes `GH_TOKEN: "${GH_TOKEN:-}"`. Use an image containing this feature, then run `docker compose up -d --wait wingbell` to apply the environment. Check that the variable is present without printing its value.
+
+```sh
+docker compose exec wingbell sh -c 'test -n "$GH_TOKEN" && echo "GH_TOKEN is set" || echo "GH_TOKEN is empty"'
+```
 
 ### Compose image and configuration
 
-To upgrade the image, verify the target tag in GHCR, then set `WINGBELL_TAG` in `.env`. Published tags include stable versions such as `v1.2.3` and commit tags such as `sha-1234567`. Keep the same data volume and administrator secret.
+Only change `WINGBELL_TAG` when switching image channels or pinning a particular build. To refresh the image on the same channel, keep the existing tag, data volume and administrator secret.
 
 ```bash
 docker compose pull wingbell
@@ -173,7 +185,7 @@ For configuration changes alone, use `docker compose up -d --wait`. A plain `doc
 
 ### Release verification and rollback
 
-The Linux launcher supports amd64 and arm64. The worker reads the redirect from `https://github.com/sunflower2333/WingBell/releases/latest` with a HEAD request. This avoids the shared anonymous REST API quota. The redirect must point to a stable `vMAJOR.MINOR.PATCH` tag of the same repository. For a newer version, the worker fetches that tag's `SHA256SUMS`. Installation checks the version again, limits the download to 64 MiB, verifies the response length and SHA-256, and extracts a single executable. Protect release tags and workflow edits since the updater trusts these GitHub permissions.
+The Linux launcher supports amd64 and arm64. The worker queries the GitHub Releases API and accepts only a newer stable `vMAJOR.MINOR.PATCH` release of `sunflower2333/WingBell`. It verifies the archive size and SHA-256 against release metadata and extracts a single executable. Protect release tags and workflow edits since the updater trusts these GitHub permissions.
 
 The service user needs a private, writable, executable directory. The default is `.wingbell-updates` beside the database. Set `WINGBELL_UPDATE_DIR` to select a separate persistent directory. The launcher keeps the original binary. A candidate has 30 seconds to open SQLite and bind the API listener before the launcher activates it. If startup fails, the launcher retries with the previous worker. The app polls until the requested version responds. Reopen the update page after a connection loss to check the running version.
 

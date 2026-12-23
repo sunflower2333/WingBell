@@ -7,6 +7,7 @@ services:
       WINGBELL_ADMIN_TOKEN: "${WINGBELL_ADMIN_TOKEN:?Set a stable random administrator secret}"
       WINGBELL_PUBLIC_URL: "${WINGBELL_PUBLIC_URL:-}"
       WINGBELL_DISABLE_UPDATES: "${WINGBELL_DISABLE_UPDATES:-0}"
+      GH_TOKEN: "${GH_TOKEN:-}"
     ports:
       - "${BIND_IP:-127.0.0.1}:${BIND_PORT:-8787}:8787"
     volumes:
