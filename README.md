@@ -2,6 +2,14 @@
   <img src=".github/assets/wingbell.svg" width="112" height="112" alt="羽铃" />
 </p>
 
+<h1 align="center">羽铃</h1>
+
+<p align="center">
+  <strong>自托管的 AI 消息收件箱</strong><br />
+  Agent 通过 MCP 或 HTTP 发送消息，Android 和 iOS 客户端通过 WebSocket 实时同步。<br />
+  断线重连后自动补收消息，配置推送凭据后可使用厂商推送或 FCM。
+</p>
+
 <p align="center">
   <a href="https://github.com/sunflower2333/WingBell/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/sunflower2333/WingBell?logo=github&amp;label=release&amp;color=6750c9" /></a>
   <a href="https://github.com/sunflower2333/WingBell/actions/workflows/publish.yml"><img alt="构建状态" src="https://img.shields.io/github/actions/workflow/status/sunflower2333/WingBell/publish.yml?branch=main&amp;logo=githubactions&amp;logoColor=white&amp;label=build" /></a>
@@ -11,10 +19,6 @@
   <a href="server/"><img alt="Go 服务端" src="https://img.shields.io/badge/Go-087f9d?logo=go&amp;logoColor=white" /></a>
   <a href="server/OPERATIONS.md#docker-compose"><img alt="Docker 部署" src="https://img.shields.io/badge/Docker-2463b6?logo=docker&amp;logoColor=white" /></a>
 </p>
-
-# 羽铃
-
-羽铃是一款自托管的 AI 消息收件箱。Agent 通过 MCP 或 HTTP 发送消息，Android 和 iOS 客户端通过 WebSocket 实时同步、离线补收。配置推送凭据后，服务会根据设备注册结果选择厂商通道或 FCM。
 
 ## 部署
 
