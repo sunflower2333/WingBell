@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart'
     show LicenseEntryWithLineBreaks, LicenseRegistry;
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:wingbell/about.dart';
 import 'package:wingbell/feather_bell.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -716,6 +717,23 @@ void main() {
       app.darkTheme!.colorScheme.secondaryContainer,
       const Color(0xff4f3830),
     );
+    for (final theme in [app.theme!, app.darkTheme!]) {
+      await tester.pumpWidget(
+        Theme(data: theme, child: const Center(child: FeatherBell(size: 40))),
+      );
+      await tester.pumpAndSettle();
+      final tile = tester.widget<DecoratedBox>(find.byType(DecoratedBox));
+      expect(
+        (tile.decoration as BoxDecoration).color,
+        theme.colorScheme.primary,
+      );
+      final mark = tester.widget<SvgPicture>(find.byType(SvgPicture));
+      expect(
+        mark.colorFilter,
+        ColorFilter.mode(theme.colorScheme.onPrimary, BlendMode.srcIn),
+      );
+      expect(tester.getSize(find.byType(FeatherBell)), const Size.square(40));
+    }
   });
   test('Preserve the proxy directory for pairing, sync and WebSocket', () {
     for (final prefix in ['', '/', '/wb/', '/team-1/push_api/']) {

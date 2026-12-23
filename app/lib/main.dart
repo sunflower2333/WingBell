@@ -163,8 +163,13 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     box = widget.initial ?? Inbox.empty();
-    box?.start();
-    if (Platform.isAndroid || Platform.isIOS || widget.updates != null) {
+    final visible =
+        !Platform.isAndroid ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    box?.start(foreground: visible);
+    if ((Platform.isAndroid && visible) ||
+        Platform.isIOS ||
+        widget.updates != null) {
       updates.check();
     }
     if (Platform.isAndroid) {
@@ -194,10 +199,11 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
         updates.check();
       }
       box?.start();
+      if (Platform.isAndroid) openQuestion();
     }
-    if (state == AppLifecycleState.paused) box?.background();
-    if (state == AppLifecycleState.detached) {
-      box?.pause();
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      box?.background();
     }
   }
 
@@ -899,7 +905,9 @@ class _MailState extends State<Mail> {
                   title: Text(box.push.allowed ? '系统通知已允许' : '系统通知未授权'),
                   subtitle: Text(
                     box.routes.isEmpty
-                        ? '暂无可用系统推送通道，打开应用时可同步'
+                        ? Platform.isAndroid
+                            ? '通过羽铃后台服务接收消息'
+                            : '暂无可用系统推送通道，打开应用时可同步'
                         : box.routes.map((v) => v.toUpperCase()).join(' → '),
                   ),
                   onTap: () => openAppSettings(),
@@ -936,6 +944,22 @@ class _MailState extends State<Mail> {
                   title: const Text('重新检测推送通道'),
                   onTap: () => box.push.register(prompt: true),
                 ),
+                if (Platform.isAndroid)
+                  ListTile(
+                    leading: const Icon(Icons.battery_saver_outlined),
+                    title: const Text('忽略电池优化'),
+                    subtitle: const Text('在系统设置中允许羽铃在后台接收消息'),
+                    trailing: const Icon(Icons.open_in_new_rounded, size: 20),
+                    onTap: () async {
+                      try {
+                        await LiveBridge.channel.invokeMethod<void>(
+                          'batterySettings',
+                        );
+                      } on PlatformException {
+                        await openAppSettings();
+                      }
+                    },
+                  ),
               ]),
               group('服务器', [
                 if (box.admin)

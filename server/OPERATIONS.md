@@ -255,11 +255,19 @@ For `display: question`, expand the conversation in the Android notification sha
 
 Use `channel` as a session name. Sessions and their messages are ordered newest first. The phone can remove an item locally without resetting its sync cursor or deleting another device's history. Swipe from the left edge to switch sessions. Search applies to the current session. Long-press a session in the drawer to delete its local messages, with a short undo window.
 
-The Android client renders new events received during sync. Android 16 and later may promote a live task to the status bar. Earlier versions use a progress notification. Banners and inline replies use a separate high-importance channel. The system and user settings determine their presentation. A reply is queued locally if the app is offline and retried on resume. Keep the client connected for immediate updates. An active task can keep the socket open for up to 15 minutes after leaving the app, subject to process and power restrictions. A stopped process cannot receive WebSocket events. Vendor push is separate.
+The Android client starts a foreground service automatically for paired devices. A low-importance notification identifies the background receiver. It shares one WebSocket and inbox cursor with the app, reconnects after network loss and fetches missed messages. Unpairing or device revocation stops the receiver. Android 16 and later may promote a live task to the status bar. Banners and inline replies use a separate high-importance channel. The app queues replies locally while offline.
+
+The service notification shows connection status and counts for the current device's local inbox. A question counts as pending even after it is read, until it is answered, removed, or expires. Expand the notification for two actions. **exit** closes the app and stops background delivery until you reopen it. **acquire wake lock** keeps the CPU awake while the screen can turn off, increasing battery use. This is off by default. Tap **release wake lock** to turn it off. Stopping the service also releases it.
+
+On Android, **acquire wake lock** also asks the system for a battery optimization exemption if WingBell does not have one. The prompt only appears after an explicit tap. Declining the exemption leaves the requested CPU lock active. **release wake lock** releases the CPU lock without changing the system's exemption setting.
+
+Allow notifications, then use **设置 → 消息与通知 → 忽略电池优化** to open the system battery optimization list if delivery is delayed. The user chooses whether to exempt WingBell. Force stopping the app, vendor power management and Doze can interrupt delivery. Reopen the app after a force stop or device reboot.
+
+On the tested ColorOS device, smart optimization froze the receiver even with the service notification visible. If messages arrive only after reopening WingBell, long-press **羽铃** and select **应用详情 → 耗电管理 → 完全允许后台行为**. This per-app setting may increase battery use.
 
 ## Push channels
 
-A build without client credentials still supports pairing, foreground sync, notification history and receipts. Automatic routing requires both a working device registration and a configured server provider. The unconfigured app cannot guarantee background or lock-screen notifications. Keep server credentials outside the app. Configure only the client settings enabled for the signed app ID `life.kancy.wingbell` in [config.example.json](../app/config.example.json). Use that JSON as the Actions secret `WINGBELL_CLIENT_JSON` or supply `--dart-define-from-file=client.json`. All client fields are extractable from the binary.
+A build without client credentials supports pairing, Android background delivery, notification history and receipts. Vendor push routing requires both a working device registration and a configured server provider. Keep server credentials outside the app. Configure only the client settings enabled for the signed app ID `life.kancy.wingbell` in [config.example.json](../app/config.example.json). Use that JSON as the Actions secret `WINGBELL_CLIENT_JSON` or supply `--dart-define-from-file=client.json`. All client fields are extractable from the binary.
 
 | Provider | Client settings | Server environment variables |
 | --- | --- | --- |

@@ -1,0 +1,21 @@
+<!-- Center the 1024-unit artwork in the adaptive icon's 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1664" android:viewportHeight="1664"
+    android:tint="@color/launcher_foreground">
+    <group android:translateX="320" android:translateY="320">
+        <group android:pivotX="530" android:pivotY="474" android:rotation="14"
+            android:translateX="10" android:translateY="36">
+            <path android:fillColor="#FFFFFF"
+                android:pathData="M509,129a21,21 0,0 1,42 0v76a21,21 0,0 1,-42 0Z" />
+            <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+                android:pathData="M268,453a262,262 0,0 1,524 0v18c0,62 -117,103 -262,103s-262,-41 -262,-103zm43,18c0,29 98,60 219,60s219,-31 219,-60 -98,-60 -219,-60 -219,31 -219,60Z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M511,392h38v242h-38z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M476,528a54,54 0,1 0,108 0a54,54 0,1 0,-108 0Z" />
+            <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+                android:pathData="M530,598C487,620 432,644 401,711l54,-24C422,714 377,751 350,769l54,-5C345,802 288,814 247,809C322,875 434,854 497,804l-22,38C535,811 561,768 568,719l9,39C603,695 597,640 530,598ZM543,641Q463,771 317,826Q485,804 543,641Z" />
+        </group>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M789,94C800,162 812,181 874,196C812,208 798,229 789,298C779,229 766,208 704,196C766,181 779,162 789,94Z" />
+    </group>
+</vector>

@@ -80,10 +80,11 @@ class ReplyReceiver : BroadcastReceiver() {
     }
 }
 
-class LiveNotifications(private val activity: Activity, messenger: BinaryMessenger) {
+class LiveNotifications(private val context: Context, messenger: BinaryMessenger) {
+    private var host: Activity? = null
     private val channel = MethodChannel(messenger, "wingbell/live")
     private val taps = MethodChannel(messenger, "wingbell/notificationTap")
-    private val manager = activity.manager()
+    private val manager = context.manager()
     private val wake: () -> Unit = { channel.invokeMethod("replyReady", null) }
 
     init {
@@ -91,9 +92,9 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         // The intent identifies a message only. Read its body from the paired inbox.
         taps.setMethodCallHandler { call, result ->
             if (call.method == "takeQuestion") {
-                val intent = activity.intent
-                val action = intent.action.orEmpty()
-                if (action.startsWith(OPEN_QUESTION)) {
+                val intent = host?.intent
+                val action = intent?.action.orEmpty()
+                if (intent != null && action.startsWith(OPEN_QUESTION)) {
                     intent.action = Intent.ACTION_MAIN
                     result.success(action.removePrefix(OPEN_QUESTION))
                 } else {
@@ -104,6 +105,15 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
             }
         }
         if (Build.VERSION.SDK_INT >= 26) {
+            for (level in listOf("normal", "high", "urgent")) {
+                val importance = if (level == "normal") NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_HIGH
+                val label = when (level) {
+                    "urgent" -> "紧急消息"
+                    "high" -> "重要消息"
+                    else -> "普通消息"
+                }
+                manager.createNotificationChannel(NotificationChannel("wingbell_$level", label, importance))
+            }
             manager.createNotificationChannel(NotificationChannel(TASKS, "任务进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 setSound(null, null)
                 enableVibration(false)
@@ -114,22 +124,26 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "receiving" -> {
+                        InboxRuntime.setReceiving(context, call.arguments as? Map<*, *>)
+                        result.success(null)
+                    }
+                    "batterySettings" -> {
+                        openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        result.success(null)
+                    }
                     "alertSettings" -> {
                         val settings = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                             .putExtra(Settings.EXTRA_CHANNEL_ID, ALERTS)
-                        runCatching { activity.startActivity(settings) }.onFailure {
-                            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName)))
-                        }
+                        openSettings(settings)
                         result.success(null)
                     }
                     "settings" -> {
                         val action = if (Build.VERSION.SDK_INT >= 36)
                             Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS
-                        val intent = Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
-                        runCatching { activity.startActivity(intent) }.onFailure {
-                            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName)))
-                        }
+                        val intent = Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        openSettings(intent)
                         result.success(null)
                     }
                     "show" -> {
@@ -144,20 +158,20 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
                     "pending" -> result.success(pending(call.arguments as String))
                     "resolve" -> {
                         val key = call.argument<String>("key")!!
-                        val saved = activity.replies().getString(key, null)
+                        val saved = context.replies().getString(key, null)
                         if (saved != null) {
                             val tag = JSONObject(saved).getString("tag")
-                            activity.replies().edit().remove(key).apply()
+                            context.replies().edit().remove(key).apply()
                             if (call.argument<Boolean>("sent") == true) {
-                                activity.confirm(tag, "已发送回复", "Agent 可在原消息中查看")
+                                context.confirm(tag, "已发送回复", "Agent 可在原消息中查看")
                             } else {
-                                activity.confirm(tag, "回复未发送", "问题已失效或已回复，请查看收件箱")
+                                context.confirm(tag, "回复未发送", "问题已失效或已回复，请查看收件箱")
                             }
                         }
                         result.success(null)
                     }
                     "clear" -> {
-                        activity.replies().edit().clear().apply()
+                        context.replies().edit().clear().apply()
                         manager.cancelAll()
                         result.success(null)
                     }
@@ -169,20 +183,36 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         }
     }
 
+    fun attach(activity: Activity) {
+        host = activity
+    }
+
+    fun detach(activity: Activity) {
+        if (host === activity) host = null
+    }
+
     fun onNotificationTap() {
-        if (activity.intent.action.orEmpty().startsWith(OPEN_QUESTION)) {
+        if (host?.intent?.action.orEmpty().startsWith(OPEN_QUESTION)) {
             taps.invokeMethod("open", null)
         }
     }
 
-    fun detach() {
-        taps.setMethodCallHandler(null)
-        if (ReplyReceiver.wake === wake) ReplyReceiver.wake = null
-        channel.setMethodCallHandler(null)
+    fun networkChanged() = channel.invokeMethod("networkChanged", null)
+
+    fun exitInbox() {
+        channel.invokeMethod("exit", null)
+        host?.finishAndRemoveTask()
+    }
+
+    private fun openSettings(intent: Intent) {
+        val activity = host ?: return
+        runCatching { activity.startActivity(intent) }.onFailure {
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName)))
+        }
     }
 
     private fun pending(device: String): List<Map<String, Any>> {
-        val prefs = activity.replies()
+        val prefs = context.replies()
         val rows = mutableListOf<Map<String, Any>>()
         for ((key, raw) in prefs.all) {
             val entry = JSONObject(raw as String)
@@ -208,13 +238,22 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         val ttl = expires * 1000 - System.currentTimeMillis()
         if (ttl <= 0) return
         if (!waiting) manager.cancel(tag, REPLY_ENTRY)
-        val notice = activity.builder(if (alert) ALERTS else TASKS)
+        val channelId = when {
+            kind == "message" -> when (data["priority"]) {
+                "urgent" -> "wingbell_urgent"
+                "high" -> "wingbell_high"
+                else -> "wingbell_normal"
+            }
+            alert -> ALERTS
+            else -> TASKS
+        }
+        val notice = context.builder(channelId)
             .setContentTitle(data["title"] as String)
             .setContentText(text)
             .setOngoing(running || taskAlert)
             .setAutoCancel(!running && !taskAlert)
             .setOnlyAlertOnce(running)
-            .setCategory(if (waiting) Notification.CATEGORY_MESSAGE else if (running || taskAlert) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_REMINDER)
+            .setCategory(if (waiting || kind == "message") Notification.CATEGORY_MESSAGE else if (running || taskAlert) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_REMINDER)
         if (Build.VERSION.SDK_INT >= 26) notice.setTimeoutAfter(ttl)
         @Suppress("DEPRECATION")
         if (alert && Build.VERSION.SDK_INT < 26) notice.setPriority(Notification.PRIORITY_HIGH)
@@ -228,7 +267,7 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
                 notice.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
                 notice.setShortCriticalText("$percent%")
                 notice.setStyle(Notification.ProgressStyle()
-                    .addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(activity.accent()))
+                    .addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(context.accent()))
                     .setProgress(percent))
             } else {
                 notice.setProgress(100, percent, false)
@@ -237,16 +276,16 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
             notice.setStyle(Notification.BigTextStyle().bigText(text))
         }
         if (waiting) {
-            val open = Intent(activity, MainActivity::class.java)
+            val open = Intent(context, MainActivity::class.java)
                 .setAction(OPEN_QUESTION + data["device"] + "/" + data["id"])
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            val tap = PendingIntent.getActivity(activity, 0, open,
+            val tap = PendingIntent.getActivity(context, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             notice.setContentIntent(tap)
             // A promoted task panel may hide RemoteInput. Keep the conversation
             // in a regular notification with its own expandable action row.
             if (active && Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications()) {
-                val task = activity.builder(TASKS)
+                val task = context.builder(TASKS)
                     .setContentTitle(data["title"] as String)
                     .setContentText("任务等待确认，请在通知栏展开问题并回复")
                     .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(ttl)
@@ -266,12 +305,12 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
         if (waiting && Build.VERSION.SDK_INT >= 24) {
             val uri = Uri.Builder().scheme("wingbell").authority("reply")
                 .appendPath(data["device"] as String).appendPath(data["id"].toString()).appendPath(tag).build()
-            val intent = Intent(activity, ReplyReceiver::class.java).setData(uri).putExtra("expires", expires)
+            val intent = Intent(context, ReplyReceiver::class.java).setData(uri).putExtra("expires", expires)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val pending = PendingIntent.getBroadcast(activity, 0, intent, flags)
+            val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
             val input = RemoteInput.Builder(INPUT).setLabel("输入回复").setAllowFreeFormInput(true).build()
-            val reply = Notification.Action.Builder(Icon.createWithResource(activity, R.drawable.ic_wingbell),
+            val reply = Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_wingbell),
                 "回复", pending).addRemoteInput(input)
             if (Build.VERSION.SDK_INT >= 28) reply.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
             if (Build.VERSION.SDK_INT >= 31) reply.setAuthenticationRequired(true)
@@ -280,8 +319,8 @@ class LiveNotifications(private val activity: Activity, messenger: BinaryMesseng
             for ((index, label) in choices.take(2).withIndex()) {
                 val choose = Intent(intent).setAction("wingbell.choice.$index").putExtra("choice", label)
                 val action = Notification.Action.Builder(
-                    Icon.createWithResource(activity, R.drawable.ic_wingbell), label,
-                    PendingIntent.getBroadcast(activity, 0, choose,
+                    Icon.createWithResource(context, R.drawable.ic_wingbell), label,
+                    PendingIntent.getBroadcast(context, 0, choose,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true)
                 notice.addAction(action.build())

@@ -51,6 +51,13 @@ class Api {
   Map<String, String> get headers => {
     if (token.isNotEmpty) 'Authorization': 'Bearer $token',
   };
+
+  Future<WebSocket> openLive() => WebSocket.connect(
+    liveUri.toString(),
+    headers: headers,
+    customClient: _client,
+  ).timeout(const Duration(seconds: 15));
+
   Future<dynamic> call(String method, String path, [Json? body]) async {
     final req = await _client
         .openUrl(method, endpoint(path))
@@ -102,7 +109,10 @@ class Inbox extends ChangeNotifier {
       revoked = false;
   bool _syncing = false, _repeat = false, _registering = false, _dirty = false;
   bool _flushing = false, _moreReplies = false;
-  Timer? _backgroundLimit;
+  bool _background = false;
+  bool _exited = false;
+  bool _reconnecting = false;
+  DeliveryStatus? _lastStatus;
   List<String> routes = [];
   WebSocket? _socket;
   Timer? _retry, _refresh;
@@ -274,54 +284,111 @@ class Inbox extends ChangeNotifier {
     await temp.rename(file.path);
   }
 
+  DeliveryStatus? get deliveryStatus {
+    if (!connectedDevice || !active) return null;
+    var read = 0, unread = 0, pending = 0;
+    final time = now;
+    for (final m in items) {
+      if (m['expires'] <= time) continue;
+      if (m['read'] == true) {
+        read++;
+      } else {
+        unread++;
+      }
+      if (m['display'] == 'question' && m['answered'] != true) pending++;
+    }
+    return (
+      connection:
+          online
+              ? 'connected'
+              : _reconnecting
+              ? 'reconnecting'
+              : 'disconnected',
+      read: read,
+      unread: unread,
+      pending: pending,
+    );
+  }
+
   void _update() {
-    if (!closed) notifyListeners();
+    if (closed) return;
+    if (Platform.isAndroid && active) {
+      final status = deliveryStatus;
+      if (status != _lastStatus) {
+        _lastStatus = status;
+        unawaited(LiveBridge.receive(status));
+      }
+    }
+    notifyListeners();
   }
 
   void _checkError(Object e) {
     if (e is ApiError && e.status == 401) {
       revoked = true;
       pause();
+      unawaited(LiveBridge.receive(null));
     }
     _update();
   }
 
-  void start({bool first = false}) {
-    if (!connectedDevice) return;
-    _backgroundLimit?.cancel();
+  void start({bool first = false, bool foreground = true}) {
+    _exited = false;
+    _background = !foreground;
+    if (!connectedDevice) {
+      unawaited(LiveBridge.receive(null));
+      return;
+    }
     if (Platform.isAndroid) {
       LiveBridge.channel.setMethodCallHandler((call) async {
+        if (call.method == 'exit') exitInbox();
+        if (_exited) return;
         if (call.method == 'replyReady') await _flushReplies();
+        if (call.method == 'networkChanged') _reconnect();
       });
       _flushReplies();
     }
-    if (closed || revoked || active) return;
+    if (foreground) push.register(prompt: first);
+    if (active) {
+      sync();
+      if (!online && _retry?.isActive == true) _reconnect();
+      return;
+    }
     active = true;
+    _reconnecting = false;
+    _lastStatus = deliveryStatus;
+    unawaited(LiveBridge.receive(_lastStatus));
     _connect(++_generation);
     sync();
-    push.register(prompt: first);
     _refresh = Timer.periodic(const Duration(minutes: 1), (_) {
-      sync();
+      final previousCount = items.length;
+      _prune();
+      if (previousCount != items.length) _update();
+      if (!_background || !online || _pending.isNotEmpty) sync();
       if (Platform.isAndroid) _flushReplies();
       if (_dirty) configure();
     });
   }
 
-  // Keep an already-visible task up to date while this process remains alive.
   void background() {
-    final live = items.any(
-      (m) =>
-          m['task_id'] != null &&
-          m['display'] != 'done' &&
-          m['answered'] != true &&
-          m['expires'] > now,
-    );
-    if (!Platform.isAndroid || !live) {
-      pause();
-      return;
-    }
-    _backgroundLimit?.cancel();
-    _backgroundLimit = Timer(const Duration(minutes: 15), pause);
+    _background = true;
+    if (!Platform.isAndroid) pause();
+  }
+
+  void exitInbox() {
+    _exited = true;
+    pause();
+  }
+
+  void _reconnect() {
+    if (!connectedDevice || !active) return;
+    _retry?.cancel();
+    _socket?.close();
+    _socket = null;
+    online = false;
+    _reconnecting = true;
+    _attempt = 0;
+    _connect(++_generation);
+    _update();
   }
 
   Future<void> reply(int message, String text) async {
@@ -377,22 +444,18 @@ class Inbox extends ChangeNotifier {
   }
 
   void pause() {
-    _backgroundLimit?.cancel();
     active = false;
     online = false;
     ++_generation;
     _retry?.cancel();
     _refresh?.cancel();
     _socket?.close();
+    _socket = null;
   }
 
   Future<void> _connect(int generation) async {
     try {
-      final sock = await WebSocket.connect(
-        api.liveUri.toString(),
-        headers: api.headers,
-        customClient: api._client,
-      ).timeout(const Duration(seconds: 15));
+      final sock = await api.openLive();
       if (generation != _generation) {
         await sock.close();
         return;
@@ -401,14 +464,17 @@ class Inbox extends ChangeNotifier {
       _attempt = 0;
       online = true;
       _update();
+      // Recover the gap between the last sync and the new subscription.
+      sync();
       await for (final _ in sock) {
         if (generation == _generation) sync();
       }
     } on Object {
-      /* Retry while the inbox is visible. */
+      /* Back off while the network or server is unreachable. */
     }
     if (generation != _generation || !active) return;
     online = false;
+    _reconnecting = true;
     _update();
     _retry = Timer(
       Duration(seconds: 1 << (_attempt++).clamp(0, 5)),
@@ -442,7 +508,7 @@ class Inbox extends ChangeNotifier {
   }
 
   Future<void> sync() async {
-    if (!connectedDevice) return;
+    if (!connectedDevice || _exited) return;
     if (_syncing) {
       _repeat = true;
       return;
@@ -453,7 +519,7 @@ class Inbox extends ChangeNotifier {
         _repeat = false;
         _prune();
         final List events = await api.call('GET', '/v1/messages?after=$cursor');
-        if (!connectedDevice) return;
+        if (!connectedDevice || _exited) return;
         final fresh = <Json>[];
         for (final Json m in events) {
           final int next = m['id'];
@@ -475,8 +541,13 @@ class Inbox extends ChangeNotifier {
         _update();
         if (events.isNotEmpty || _pending.isNotEmpty) {
           await _save();
-          if (connectedDevice && fresh.isNotEmpty) {
-            await LiveBridge.showBatch(id, fresh, private);
+          if (connectedDevice && !_exited && fresh.isNotEmpty) {
+            await LiveBridge.showBatch(
+              id,
+              fresh,
+              private,
+              background: _background,
+            );
           }
           for (final state in ['received', 'read']) {
             while (connectedDevice) {
@@ -526,7 +597,6 @@ class Inbox extends ChangeNotifier {
     }
     if (connectedDevice && Platform.isAndroid) {
       for (final m in removed) {
-        if (m['display'] == null) continue;
         final tag = LiveBridge.tag(id, m);
         if (items.any((row) => LiveBridge.tag(id, row) == tag)) continue;
         try {
@@ -587,6 +657,7 @@ class Inbox extends ChangeNotifier {
     paired = false;
     _admin = false;
     pause();
+    await LiveBridge.receive(null);
     api.close();
     api = Api(api.base);
     routes.clear();

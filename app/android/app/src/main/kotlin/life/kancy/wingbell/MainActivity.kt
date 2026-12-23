@@ -1,7 +1,6 @@
 package life.kancy.wingbell
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.huawei.hms.aaid.HmsInstanceId
@@ -10,23 +9,35 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private var live: LiveNotifications? = null
+    override fun provideFlutterEngine(context: Context) = InboxRuntime.engine(context)
+
+    override fun shouldDestroyEngineWithHost() = false
+
+    override fun onResume() {
+        super.onResume()
+        InboxRuntime.setVisible(applicationContext, true)
+    }
+
+    override fun onPause() {
+        InboxRuntime.setVisible(applicationContext, false)
+        super.onPause()
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        live?.onNotificationTap()
+        InboxRuntime.notifications.onNotificationTap()
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        live?.detach()
-        live = null
+        InboxRuntime.notifications.detach(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        live = LiveNotifications(this, engine.dartExecutor.binaryMessenger)
+        InboxRuntime.notifications.attach(this)
+        val app = applicationContext
         MethodChannel(engine.dartExecutor.binaryMessenger, "wingbell/theme").setMethodCallHandler { call, result ->
             if (call.method != "tones") {
                 result.notImplemented()
@@ -41,16 +52,10 @@ class MainActivity : FlutterActivity() {
                     android.R.color.system_accent3_600, android.R.color.system_accent3_200,
                     android.R.color.system_accent3_100, android.R.color.system_accent3_700
                 )
-                result.success(tones.map { getColor(it) })
+                result.success(tones.map { app.getColor(it) })
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notifications = getSystemService(NotificationManager::class.java)
-            for (level in listOf("normal", "high", "urgent")) {
-                val importance = if (level == "normal") NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_HIGH
-                notifications.createNotificationChannel(NotificationChannel("wingbell_" + level, "WingBell · " + level, importance))
-            }
-        }
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
         MethodChannel(engine.dartExecutor.binaryMessenger, "wingbell/hms").setMethodCallHandler { call, result ->
             val id = call.arguments as? String
             if (call.method != "token" || id.isNullOrBlank()) {
@@ -58,9 +63,9 @@ class MainActivity : FlutterActivity() {
             } else {
                 Thread {
                     val token = runCatching {
-                        HmsInstanceId.getInstance(applicationContext).getToken(id, "HCM")
+                        HmsInstanceId.getInstance(app).getToken(id, "HCM")
                     }.getOrNull()
-                    runOnUiThread { result.success(token) }
+                    main.post { result.success(token) }
                 }.start()
             }
         }

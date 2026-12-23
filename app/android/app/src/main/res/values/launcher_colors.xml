@@ -1,0 +1,4 @@
+<resources>
+    <color name="launcher_background">#6251CD</color>
+    <color name="launcher_foreground">@android:color/white</color>
+</resources>
