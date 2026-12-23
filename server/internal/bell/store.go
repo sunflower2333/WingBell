@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS message_avatars(
  msg INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  agent TEXT NOT NULL, channel TEXT NOT NULL, avatar TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS avatar_history ON message_avatars(agent,channel,msg DESC);
+CREATE TABLE IF NOT EXISTS conversation_avatars(
+ revision INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ agent TEXT NOT NULL, channel TEXT NOT NULL, avatar TEXT NOT NULL, UNIQUE(user_id,agent,channel));
+CREATE INDEX IF NOT EXISTS avatar_sync ON conversation_avatars(user_id,revision);
 CREATE TABLE IF NOT EXISTS deliveries(
  msg INTEGER REFERENCES messages ON DELETE CASCADE, device TEXT REFERENCES devices ON DELETE CASCADE,
  state TEXT NOT NULL, route TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
@@ -259,9 +263,10 @@ type Send struct {
 	TTL      int64    `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
 }
 type Message struct {
-	ID      int64 `json:"id"`
-	Created int64 `json:"created"`
-	Expires int64 `json:"expires"`
+	AvatarRef string `json:"avatar_ref,omitempty"`
+	ID        int64  `json:"id"`
+	Created   int64  `json:"created"`
+	Expires   int64  `json:"expires"`
 	Send
 }
 type Receipt struct {
@@ -423,7 +428,7 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 }
 
 func (b *Bell) inbox(id string, after int64) ([]Message, error) {
-	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires,COALESCE(a.avatar,'')
+	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires,COALESCE(a.avatar,''),m.agent
  FROM deliveries d JOIN messages m ON m.id=d.msg LEFT JOIN message_avatars a ON a.msg=m.id
  WHERE d.device=? AND m.id>? AND m.expires>? AND d.state!='superseded' ORDER BY m.id LIMIT 50`, id, after, now())
 	if err != nil {
@@ -433,14 +438,15 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		var spec, avatar string
-		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires, &avatar); err != nil {
+		var spec, avatar, agent string
+		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires, &avatar, &agent); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(spec), &m.Send); err != nil {
 			return nil, err
 		}
 		m.Avatar = avatar
+		m.AvatarRef = avatarRef(agent, m.Channel)
 		m.Nonce = ""
 		out = append(out, m)
 	}

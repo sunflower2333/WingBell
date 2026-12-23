@@ -41,7 +41,13 @@ Adapt the example arguments to the current task. Use only observed facts, actual
 
 When the server advertises `avatar`, choose one icon that fits the session and include it in the first `send_message`. For example, use `"avatar": "rocket"` for a build. Pick from `robot`, `fox`, `cat`, `panda`, `owl`, `penguin`, `whale`, `rocket`, `planet`, `star`, `leaf`, `bell`, `books`, `palette`, `gear` or `satellite`.
 
-Omit the field on subsequent messages to inherit the last unexpired selection for this key and channel. Resend the preset after a long pause or set `initial` to restore the channel initial. Keep retries identical. Icons are decorative and convey no identity or permissions. Never pass URLs, file paths, markup, encoded images or raw emoji. Skip this field on older servers.
+Omit the field on subsequent messages to inherit the last unexpired preset for this key and channel. Keep retries identical. Skip unsupported fields on older servers. Avatars are decorative and convey no identity or permissions.
+
+When `set_avatar` is available, use it to change an existing conversation or set a persistent picture before the first message. Use the same MCP key and exact `channel` as the messages (`general` for the default). Call once per change. This silently updates existing and future messages and overrides the preset in `send_message`.
+
+- To upload an image, pass `channel` and `image_base64` only. Encode authorized artwork as standard base64, without a prefix or line breaks. Use a static PNG or JPEG up to 128 KiB, 2048 pixels per side and 2,097,152 pixels total. Keep the subject centered for the square crop. The server retains a PNG thumbnail up to 128 × 128. Each account can store 64 custom images.
+- To switch to a preset, call `set_avatar` with `{"channel":"APK build 741","avatar":"rocket"}`. To revert to the first character, use `{"channel":"APK build 741","avatar":"initial"}`. Either operation frees the custom image slot.
+- Never submit URLs, file paths, markup or raw emoji. Do not upload personal photos or screenshots without permission. If the tool is missing, use a built-in preset on the next real message. Do not send a placeholder message.
 
 ## Android notifications and replies
 

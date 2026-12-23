@@ -36,6 +36,8 @@ class _Api extends Api {
   final sockets = <_Socket>[];
   final messages = <Json>[];
   final received = <int>[];
+  final pages = <Json>[];
+  final cursors = <String?>[];
   bool revoked = false;
   int failures = 0;
 
@@ -51,6 +53,8 @@ class _Api extends Api {
     if (revoked) throw ApiError(401);
     if (method == 'POST' && path == '/v1/reply') return null;
     if (method == 'GET' && path.startsWith('/v1/messages?after=')) {
+      cursors.add(Uri.parse(path).queryParameters['avatar_after']);
+      if (pages.isNotEmpty) return pages.removeAt(0);
       if (failures > 0) {
         failures--;
         throw ApiError(503);
@@ -68,11 +72,53 @@ class _Api extends Api {
 
 class _Box extends Inbox {
   _Box(Api api) : super('device', api, File('unused'));
+  String cache = '';
   @override
-  Future<void> writeCache(String encoded) async {}
+  Future<void> writeCache(String encoded) async {
+    cache = encoded;
+  }
 }
 
 void main() {
+  testWidgets('Avatar updates backfill cached messages without a new receipt', (
+    tester,
+  ) async {
+    final api = _Api();
+    final box = _Box(api);
+    try {
+      api.messages.add({'id': 1, 'expires': now + 900, 'avatar': 'owl'});
+      box.start(foreground: false);
+      await tester.pump();
+      expect(box.avatarFor(box.items.single), 'owl');
+      api.cursors.clear();
+      api.pages.addAll([
+        {
+          'messages': [],
+          'avatars': [
+            {'ref': 'a', 'revision': 3, 'avatar': 'fox'},
+          ],
+          'refs': {'1': 'a'},
+          'more_avatars': true,
+        },
+        {
+          'messages': [],
+          'avatars': [
+            {'ref': 'b', 'revision': 4, 'avatar': 'robot'},
+          ],
+        },
+      ]);
+      api.sockets.single.events.add('sync');
+      await tester.pump();
+      expect(box.avatarFor(box.items.single), 'fox');
+      expect(box.avatarFor({'avatar_ref': 'b'}), 'robot');
+      expect(box.cache, contains('"avatar_cursor":4'));
+      expect(api.cursors, ['0', '3']);
+      expect(api.received, [1]);
+    } finally {
+      box.dispose();
+    }
+  });
+
   testWidgets('Live progress catches up without another socket event', (
     tester,
   ) async {

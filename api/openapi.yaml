@@ -43,7 +43,11 @@ paths:
   /mcp:
     post:
       summary: MCP Streamable HTTP using JSON-RPC
-      description: Tools are send_message and get_delivery_status. The server handles delivery to the entire account.
+      description: |
+        Tools are send_message, set_avatar and get_delivery_status. The server handles delivery to the entire account.
+        set_avatar takes a channel and exactly one of avatar (a Send preset) or image_base64 (same raster limits as Send).
+        The persistent override belongs to this key and channel. It updates existing and future messages without sending a notification.
+        The result contains channel and updated. An identical retry returns updated=false.
       security: [{agent: []}]
       requestBody:
         required: true
@@ -460,21 +464,37 @@ paths:
         - name: after
           in: query
           schema: {type: integer, format: int64, default: 0, minimum: 0}
+        - name: avatar_after
+          in: query
+          description: Opt into the sync envelope. Start at zero and persist the last avatar revision separately from the message cursor.
+          schema: {type: integer, format: int64, minimum: 0}
       responses:
         '200':
-          description: Persist the highest ID before acknowledging
+          description: Persist the highest ID before acknowledging. Without avatar_after the response remains a message array.
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  allOf:
-                    - {$ref: '#/components/schemas/Send'}
-                    - type: object
-                      properties:
-                        id: {type: integer, format: int64}
-                        created: {type: integer, description: Unix seconds}
-                        expires: {type: integer, description: Unix seconds}
+                oneOf:
+                  - {$ref: '#/components/schemas/Messages'}
+                  - type: object
+                    required: [messages, avatars]
+                    properties:
+                      messages: {$ref: '#/components/schemas/Messages'}
+                      refs:
+                        type: object
+                        description: Initial mapping of cached message IDs to opaque avatar references after an upgrade.
+                        additionalProperties: {type: string}
+                      more_avatars: {type: boolean, default: false, description: Fetch the next page even when messages is empty.}
+                      avatars:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required: [revision, ref, avatar]
+                          properties:
+                            revision: {type: integer, format: int64}
+                            ref: {type: string}
+                            avatar: {type: string, description: 'A preset or png: followed by a base64 PNG thumbnail up to 128 pixels square.'}
   /v1/messages/{id}:
     get:
       summary: Check the inbox receipt for a message sent with this key
@@ -567,6 +587,17 @@ components:
     agent: {type: http, scheme: bearer, description: Per-agent API key}
     device: {type: http, scheme: bearer, description: Token returned during pairing}
   schemas:
+    Messages:
+      type: array
+      items:
+        allOf:
+          - {$ref: '#/components/schemas/Send'}
+          - type: object
+            properties:
+              id: {type: integer, format: int64}
+              created: {type: integer, description: Unix seconds}
+              expires: {type: integer, description: Unix seconds}
+              avatar_ref: {type: string, description: Opaque reference to a persistent avatar override when available.}
     UserInfo:
       type: object
       required: [id, name, devices, codes]

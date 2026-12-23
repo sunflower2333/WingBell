@@ -33,23 +33,29 @@ func (s *Send) normalizeImage() error {
 	if s.Image == "" {
 		return nil
 	}
-	if len(s.Image) > base64.StdEncoding.EncodedLen(maxImageBytes) || strings.ContainsAny(s.Image, "\r\n") {
-		return errors.New("invalid image encoding or image exceeds 128 KiB")
+	_, err := decodeRaster(s.Image, format)
+	return err
+}
+
+func decodeRaster(encoded, format string) (image.Image, error) {
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxImageBytes) || strings.ContainsAny(encoded, "\r\n") {
+		return nil, errors.New("invalid image encoding or image exceeds 128 KiB")
 	}
-	raw, err := base64.StdEncoding.Strict().DecodeString(s.Image)
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
 	if err != nil || len(raw) > maxImageBytes {
-		return errors.New("invalid base64 image or image exceeds 128 KiB")
+		return nil, errors.New("invalid base64 image or image exceeds 128 KiB")
 	}
 	cfg, kind, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || (kind != "png" && kind != "jpeg") || (format != "" && kind != format) ||
 		cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 2048 || cfg.Height > 2048 || cfg.Width*cfg.Height > 2097152 {
-		return errors.New("expected a PNG or JPEG up to 2048 pixels per side and 2097152 pixels total")
+		return nil, errors.New("expected a PNG or JPEG up to 2048 pixels per side and 2097152 pixels total")
 	}
 	if kind == "png" && bytes.Contains(raw, []byte("acTL")) {
-		return errors.New("animated PNG is unsupported")
+		return nil, errors.New("animated PNG is unsupported")
 	}
-	if _, _, err = image.Decode(bytes.NewReader(raw)); err != nil {
-		return errors.New("damaged image")
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errors.New("damaged image")
 	}
-	return nil
+	return img, nil
 }

@@ -294,6 +294,23 @@ func (b *Bell) Handler() http.Handler {
 			fail(w, 500, "cannot sync")
 			return
 		}
+		if r.URL.Query().Has("avatar_after") {
+			revision, err := strconv.ParseInt(r.URL.Query().Get("avatar_after"), 10, 64)
+			if err != nil || revision < 0 {
+				fail(w, 400, "invalid avatar cursor")
+				return
+			}
+			page, err := b.avatarPage(id, n, revision, v)
+			if err != nil {
+				fail(w, 500, "cannot sync avatars")
+				return
+			}
+			reply(w, 200, page)
+			return
+		}
+		for i := range v {
+			v[i].AvatarRef = ""
+		}
 		reply(w, 200, v)
 	}))
 	mux.HandleFunc("POST /v1/reply", b.device(func(w http.ResponseWriter, r *http.Request, id string) {
@@ -386,8 +403,8 @@ type target struct {
 	ID int64 `json:"id"`
 }
 
-func sendInputSchema() *jsonschema.Schema {
-	schema, err := jsonschema.For[Send](nil)
+func avatarInputSchema[T any]() *jsonschema.Schema {
+	schema, err := jsonschema.For[T](nil)
 	if err != nil {
 		panic(err)
 	}
@@ -400,7 +417,11 @@ func sendInputSchema() *jsonschema.Schema {
 
 func (b *Bell) mcpHandler(user, agent string) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "wingbell", Version: strings.TrimPrefix(update.Version, "v")}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "send_message", InputSchema: sendInputSchema(), Description: "Send once to the personal inbox. Choose an optional built-in avatar for the conversation. The server handles distribution automatically. Never send credentials. A receipt confirms queueing only."}, func(ctx context.Context, req *mcp.CallToolRequest, in Send) (*mcp.CallToolResult, Receipt, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "set_avatar", InputSchema: avatarInputSchema[avatarInput](), Description: "Set a persistent conversation avatar for this key and channel without sending a message. Supply exactly one of avatar or image_base64. Overrides send_message presets. Only upload authorized artwork."}, func(ctx context.Context, req *mcp.CallToolRequest, in avatarInput) (*mcp.CallToolResult, avatarResult, error) {
+		v, e := b.setAvatar(user, agent, in)
+		return nil, v, e
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "send_message", InputSchema: avatarInputSchema[Send](), Description: "Send once to the personal inbox. Choose an optional built-in avatar for the conversation. The server handles distribution automatically. Never send credentials. A receipt confirms queueing only."}, func(ctx context.Context, req *mcp.CallToolRequest, in Send) (*mcp.CallToolResult, Receipt, error) {
 		v, e := b.send(user, agent, in)
 		return nil, v, e
 	})

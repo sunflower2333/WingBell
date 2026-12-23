@@ -1173,7 +1173,7 @@ class _MailState extends State<Mail> {
         return ConversationRow(
           key: ValueKey(name),
           name: sessionLabel(name),
-          avatar: last['avatar'],
+          avatar: box.avatarFor(last),
           title: last['title'],
           body: last['body'],
           time: timeLabel(last['created']),
@@ -1348,7 +1348,7 @@ class _MailState extends State<Mail> {
                                 children: [
                                   ConversationAvatar(
                                     sessionLabel(channelOf(m)),
-                                    avatar: m['avatar'],
+                                    avatar: box.avatarFor(m),
                                     size: 26,
                                   ),
                                   const SizedBox(width: 8),

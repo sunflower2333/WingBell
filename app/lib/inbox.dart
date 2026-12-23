@@ -101,6 +101,12 @@ class Inbox extends ChangeNotifier {
   late final PushBridge push;
   final List<Json> items = [];
   final _pending = <int, String>{};
+  final _avatars = <String, String>{};
+  int _avatarCursor = 0;
+
+  Object? avatarFor(Json message) =>
+      _avatars[message['avatar_ref']] ?? message['avatar'];
+
   int cursor = 0;
   bool online = false,
       active = false,
@@ -146,6 +152,10 @@ class Inbox extends ChangeNotifier {
         final cache = jsonDecode(await cacheFile.readAsString());
         box.private = cache['private'] != false;
         box.cursor = cache['cursor'];
+        box._avatarCursor = cache['avatar_cursor'] ?? 0;
+        if (cache['avatars'] is Map) {
+          box._avatars.addAll(Map<String, String>.from(cache['avatars']));
+        }
         box.items.addAll((cache['items'] as List).cast<Json>());
         if (box.paired) {
           for (final row in (cache['pending'] as Map).entries) {
@@ -154,6 +164,8 @@ class Inbox extends ChangeNotifier {
         }
       } on Object {
         box.items.clear();
+        box._avatars.clear();
+        box._avatarCursor = 0;
         box.cursor = 0;
         box.private = true;
       }
@@ -301,6 +313,8 @@ class Inbox extends ChangeNotifier {
     final encoded = jsonEncode({
       'items': items,
       'cursor': cursor,
+      'avatar_cursor': _avatarCursor,
+      'avatars': _avatars,
       'private': private,
       'pending': _pending.map((k, v) => MapEntry('$k', v)),
     });
@@ -559,8 +573,28 @@ class Inbox extends ChangeNotifier {
       do {
         _repeat = false;
         _prune();
-        final List events = await api.call('GET', '/v1/messages?after=$cursor');
+        final page = await api.call(
+          'GET',
+          '/v1/messages?after=$cursor&avatar_after=$_avatarCursor',
+        );
         if (!connectedDevice || _exited) return;
+        // Older servers ignore avatar_after and return the original array.
+        final List events = page is List ? page : page['messages'];
+        final avatarsChanged =
+            page is Json && (page['avatars'] as List).isNotEmpty;
+        if (avatarsChanged) {
+          final refs = page['refs'] as Json?;
+          if (refs != null) {
+            for (final item in items) {
+              item['avatar_ref'] ??= refs['${item['id']}'];
+            }
+          }
+          for (final Json change in page['avatars']) {
+            _avatars[change['ref']] = change['avatar'];
+            _avatarCursor = change['revision'];
+          }
+          if (page['more_avatars'] == true) _repeat = true;
+        }
         final fresh = <Json>[];
         for (final Json m in events) {
           final int next = m['id'];
@@ -580,8 +614,10 @@ class Inbox extends ChangeNotifier {
         if (events.length == 50) _repeat = true;
         _prune();
         _update();
-        if (events.isNotEmpty || _pending.isNotEmpty) {
+        if (avatarsChanged || events.isNotEmpty || _pending.isNotEmpty) {
           await _save();
+        }
+        if (events.isNotEmpty || _pending.isNotEmpty) {
           if (connectedDevice && !_exited && fresh.isNotEmpty) {
             await LiveBridge.showBatch(
               id,
