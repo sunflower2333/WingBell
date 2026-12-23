@@ -14,6 +14,7 @@
 **/key.properties
 **/.DS_Store
 /dist/
+/server/dist/
 /server/wingbell
 /server/wingbell.exe
 /app/android/app/libs/*.aar

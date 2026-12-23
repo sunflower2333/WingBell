@@ -17,18 +17,23 @@ export WINGBELL_ADMIN_TOKEN
 
 ### Docker and first administrator
 
-Set up the HTTPS reverse proxy described below first. Run these commands from the repository root. Set `WINGBELL_ADMIN_TOKEN` in your shell from a secret manager before starting. Generate a stable random value once with `openssl rand -hex 32`. Keep it separate from agent keys. Only the server uses this secret.
+Copy [compose.yaml](compose.yaml) into a private deployment directory or run the following commands from `server/`. The Compose service pulls a Linux amd64 or arm64 image from [GHCR](https://github.com/sunflower2333/WingBell/pkgs/container/wingbell). If the package is private, log in to `ghcr.io` with a token that has `read:packages` access.
+
+Generate a stable administrator secret once with `openssl rand -hex 32`. Supply it from a secret manager or a private `.env` file (mode 0600) next to the Compose file. Keep it separate from agent keys and reuse it when upgrading. Set `WINGBELL_PUBLIC_URL` to the HTTPS origin reachable from the phone. An empty value skips automatic enrollment.
+
+For a first run, set the secret in your environment and select the development image until the first stable image is published.
 
 ```sh
-cd server
-: "${WINGBELL_ADMIN_TOKEN:?Set the administrator secret first}"
-export WINGBELL_ADMIN_TOKEN
+export WINGBELL_TAG=main
 export WINGBELL_PUBLIC_URL=https://push.example.com
-docker compose up -d --build
+docker compose pull
+docker compose up -d --wait
 docker compose logs --no-log-prefix --tail 60 wingbell
 ```
 
-Replace the example URL with the HTTPS origin reachable from the phone. The named volume stores SQLite across restarts. Compose publishes port 8787 on host loopback only. Keep the database volume and console logs private. The first person who redeems a valid administrator code gets administrator access. Restrict access to Docker logs and exclude them from log forwarding during setup.
+Compose uses a named volume for SQLite by default. To use a bind mount, set `WINGBELL_DATA=./data` and create the directory with mode 0700 and owner 65532:65532 first. Keep the same mount when upgrading. The default bind address is `127.0.0.1`. For a reverse proxy on another machine, set `BIND_IP` to the private address of the Docker host and restrict TCP port 8787 to the proxy. Traffic on this hop is plaintext.
+
+Keep the database and console logs private. The first person who redeems a valid administrator code gets administrator access. Restrict access to Docker logs and exclude them from log forwarding during setup.
 
 From **设备设置 → 配对设备 → 扫描配对二维码**, scan the latest QR, check the origin and confirm. You can also enter the URL and code manually. The code expires after ten minutes. The server consumes it atomically when it issues a device token and returns the device role. A restart issues a replacement code only when no administrator device exists. To replace an expired or exposed administrator code or authorize an additional administrator, run
 
@@ -68,7 +73,21 @@ Scan the one-use QR in the app or enter the HTTPS origin and code manually withi
 
 ## Updating the server
 
-Install [the first update-capable build](https://github.com/sunflower2333/WingBell/releases) manually once, or rebuild the Compose service from this source. Keep the same database, volume and administrator secret. In an administrator inbox open **设备设置 → 后端更新** and tap the version button. The app polls until the requested version responds. Reopening the page after a connection loss checks the running version. Ordinary devices and MCP keys cannot perform updates.
+### Compose
+
+Compose sets `WINGBELL_DISABLE_UPDATES=1` so the image determines the executable. Set `WINGBELL_TAG` in `.env` to select a channel or pin a version. The default `latest` tracks stable releases. Use `main` for the development branch, including before the first container release. Stable tags such as `v1.2.3` and commit tags such as `sha-1234567` are available for builds published by the image workflow. Back up SQLite and keep the same database and administrator secret when upgrading.
+
+```sh
+docker compose pull
+docker compose up -d --wait
+docker compose ps
+```
+
+For a local source build, run `docker buildx build --load -t wingbell:local .` in `server/`. The publishing workflow selects the `prebuilt` target to package the verified Linux archives from the same run.
+
+### Standalone binary
+
+Install [the first update-capable build](https://github.com/sunflower2333/WingBell/releases) manually once. In an administrator inbox open **设备设置 → 后端更新** and tap the version button. The app polls until the requested version responds. Reopening the page after a connection loss checks the running version. Ordinary devices and MCP keys cannot perform updates.
 
 The Linux launcher runs on amd64 and arm64. The worker uses the public GitHub releases API without a token. Only a newer stable `vMAJOR.MINOR.PATCH` release of `sunflower2333/WingBell` is eligible. The server selects the matching archive, checks its size and SHA-256 against GitHub release metadata and extracts a single executable. This trusts the repository and GitHub release permissions. Restrict release tags and workflow edits to trusted maintainers.
 

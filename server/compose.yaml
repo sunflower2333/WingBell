@@ -1,14 +1,21 @@
 services:
   wingbell:
-    build: .
+    image: ghcr.io/sunflower2333/wingbell:${WINGBELL_TAG:-latest}
     restart: unless-stopped
+    stop_grace_period: 20s
     environment:
       WINGBELL_ADMIN_TOKEN: "${WINGBELL_ADMIN_TOKEN:?Set a stable random administrator secret}"
-      WINGBELL_PUBLIC_URL: "${WINGBELL_PUBLIC_URL:?Set your public HTTPS origin}"
+      WINGBELL_PUBLIC_URL: "${WINGBELL_PUBLIC_URL:-}"
+      WINGBELL_DISABLE_UPDATES: "1"
     ports:
-      - "127.0.0.1:8787:8787"
+      - "${BIND_IP:-127.0.0.1}:8787:8787"
     volumes:
-      - wingbell-data:/data
+      - "${WINGBELL_DATA:-wingbell-data}:/data"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   wingbell-data:
