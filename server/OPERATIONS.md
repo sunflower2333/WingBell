@@ -1,65 +1,80 @@
 # Operating WingBell
 
-Use one server process per database. A user may pair multiple devices. Each MCP or HTTP key can target only that user's devices and query only the delivery status of messages sent with that key. Run as an unprivileged Linux user. Keep the database directory private. It contains message bodies, provider tokens and hashed device keys. The mobile app stores its credential in secure storage and up to 300 messages in its application-private directory. This is not end-to-end encryption.
+Start with [Docker Compose](#docker-compose) or a [standalone Linux binary](#standalone-linux-binary), then [configure HTTPS](#https-and-reverse-proxy) and [pair an administrator](#pairing-and-device-management). For an existing installation, see [updates](#updating-the-server), [backup and restore](#backup-and-restore), [troubleshooting](#troubleshooting) or [push channels](#push-channels).
+
+Use one server process per database. A user may pair multiple devices. Each MCP or HTTP key can target only that user's devices and query only the delivery status of messages sent with that key. Run as an unprivileged Linux user. Keep the database directory private. It contains message bodies, provider tokens and hashed device keys. The mobile app stores its credential in secure storage and up to 300 messages in its application-private directory. The server can read message contents.
 
 ## Run and pair
 
-Extract the matching Linux archive. Set a dedicated administrator token in the service environment if you want to manage users from the app.
+Replace `https://push.example.com` throughout this guide with the HTTPS base URL that the phone can reach. Keep the administrator secret separate from agent keys. Never commit secrets, databases or pairing output.
+
+### Docker Compose
+
+Use Docker Engine, Compose v2, Bash, curl and OpenSSL on Linux amd64 or arm64. The [Compose template](compose.yaml) pulls a prebuilt image from [GHCR](https://github.com/users/sunflower2333/packages/container/package/wingbell). For a private image, log in to `ghcr.io` with a token that has `read:packages` access.
+
+On a new installation, download the template into an empty private directory. If you already have the source checkout, you can instead use the template in `server/`. Run all Compose commands from the directory containing `compose.yaml`.
+
+```bash
+mkdir -m 700 wingbell
+cd wingbell
+curl -fL https://raw.githubusercontent.com/sunflower2333/WingBell/main/server/compose.yaml -o compose.yaml
+```
+
+Generate the administrator secret once. Replace the example URL before starting the service. The following command refuses to overwrite an existing `.env`. For a migration, restore your original secret and data together.
+
+```bash
+(
+  set -euC
+  umask 077
+  key=$(openssl rand -hex 32)
+  cat > .env <<EOF
+WINGBELL_ADMIN_TOKEN=$key
+WINGBELL_PUBLIC_URL=https://push.example.com
+WINGBELL_TAG=main
+EOF
+)
+```
+
+Compose reads `.env` automatically in this directory. Exported shell variables take precedence. Keep `.env` private (mode 0600). To pass additional settings such as [push credentials](#push-channels) to the container, reference them in the service's `environment` section.
+
+| Variable | Effect |
+|---|---|
+| `WINGBELL_ADMIN_TOKEN` | Required by Compose. Keep it stable across upgrades. See [administrator secret rotation](#administrator-secret-rotation) before changing it. |
+| `WINGBELL_PUBLIC_URL` | Base URL embedded in device QR codes. Leave empty to skip automatic enrollment. |
+| `WINGBELL_TAG` | The example uses the development image `main`. The default `latest` tracks stable image releases. For production, select a published stable tag from GHCR. |
+| `WINGBELL_DISABLE_UPDATES` | Defaults to `0`, allowing administrators to start updates from the app. Set to `1` to run only the executable bundled with the image. |
+| `WINGBELL_DATA` | Defaults to a Docker named volume. For a bind mount, set a directory path and prepare its [permissions](#backup-and-restore) before starting. |
+| `BIND_IP`, `BIND_PORT` | The published port defaults to host loopback. If the proxy runs elsewhere, bind a private interface and restrict access to the proxy. |
+
+Validate the configuration without printing secrets, pull the image and wait for a healthy container. The last command shows the host address and port for the reverse proxy.
+
+```bash
+docker compose config --quiet
+docker compose config --images
+docker compose pull wingbell
+docker compose up -d --wait --wait-timeout 120 wingbell
+docker compose ps
+docker compose port wingbell 8787
+```
+
+### Standalone Linux binary
+
+Extract the matching archive from [GitHub Releases](https://github.com/sunflower2333/WingBell/releases). Generate a dedicated administrator secret once with `openssl rand -hex 32` and load it from your secret manager at each start. Set the same database path and administrator secret for all management commands.
 
 ```sh
 umask 077
 export WINGBELL_DB="$HOME/wingbell.db"
-# Inject a stable random token from your secret manager at each start.
 : "${WINGBELL_ADMIN_TOKEN:?Set the administrator token first}"
 export WINGBELL_ADMIN_TOKEN
+export WINGBELL_PUBLIC_URL=https://push.example.com
 ./wingbell serve
 ```
 
-### Docker and first administrator
+Set `WINGBELL_LISTEN` to change the loopback address or port. Run `wingbell serve` under a process supervisor for recovery after reboot. Without an administrator secret, administrator enrollment is disabled.
 
-Copy [compose.yaml](compose.yaml) into a private deployment directory or run the following commands from `server/`. The Compose service pulls a Linux amd64 or arm64 image from [GHCR](https://github.com/sunflower2333/WingBell/pkgs/container/wingbell). If the package is private, log in to `ghcr.io` with a token that has `read:packages` access.
+### HTTPS and reverse proxy
 
-Generate a stable administrator secret once with `openssl rand -hex 32`. Supply it from a secret manager or a private `.env` file (mode 0600) next to the Compose file. Keep it separate from agent keys and reuse it when upgrading. Set `WINGBELL_PUBLIC_URL` to the HTTPS base URL reachable from the phone. An empty value skips automatic enrollment.
-
-For a first run, set the secret in your environment and select the development image until the first stable image is published.
-
-```sh
-export WINGBELL_TAG=main
-export WINGBELL_PUBLIC_URL=https://push.example.com
-docker compose pull
-docker compose up -d --wait
-docker compose logs --no-log-prefix --tail 60 wingbell
-```
-
-Compose uses a named volume for SQLite by default. To use a bind mount, set `WINGBELL_DATA=./data` and create the directory with mode 0700 and owner 65532:65532 first. Keep the same mount when upgrading. The host binding defaults to `127.0.0.1:8787`. Use `BIND_PORT` to change the host port. For a reverse proxy on another machine, set `BIND_IP` to the private address of the Docker host and restrict TCP port 8787 to the proxy. Traffic on this hop is plaintext.
-
-Keep the database and console logs private. The first person who redeems a valid administrator code gets administrator access. Restrict access to Docker logs and exclude them from log forwarding during setup.
-
-From **设置 → 配对设备 → 扫描配对二维码**, scan the latest QR, check the full URL and confirm. You can also enter the URL and code manually. The code expires after ten minutes. The server consumes it atomically when it issues a device token and returns the device role. A restart issues a replacement code only when no administrator device exists. To replace an expired or exposed administrator code or authorize an additional administrator, run
-
-```sh
-docker compose exec wingbell /wingbell pair "$WINGBELL_PUBLIC_URL" --admin
-```
-
-This invalidates any previous unused administrator code. It leaves existing devices paired. To revoke a lost device, run `docker compose exec wingbell /wingbell devices` and then `docker compose exec wingbell /wingbell revoke DEVICE_ID`. If the administrator secret changes, recreate the container with the new environment. Each former administrator device moves to a separate ordinary account. Pending user invitations expire and existing administrator keys stay with the administrator account.
-
-For a standalone binary, export the same two variables before starting the service for automatic enrollment. With only the administrator secret set, use `./wingbell pair https://push.example.com --admin` against the same database. With no secret, administrator enrollment is disabled.
-
-### Manage access in the app
-
-Administrators can create users under **设置 → 用户管理**. Select a user and tap **添加配对码** to generate a one-use invitation. The app renders the QR locally with the full paired URL (including any path prefix) and a code. Send a screenshot privately to the intended user. Each code expires after ten minutes. Administrators can reopen or revoke an unused code from the same user's page. Issue a separate code for each additional device. Deleting a user invalidates that user's codes, keys and device access. It cannot erase local history on a phone.
-
-Every paired user, including the administrator, manages personal keys under **设置 → MCP 密钥管理**. Save the one-time secret as `WINGBELL_API_KEY` in the agent environment. Revocation blocks subsequent requests. A key targets its own user's devices, including when no device ID is specified. The server derives the user from the paired device credential on `/v1/keys`. Only administrators may access `/v1/admin/users` and the nested invitation endpoints. The legacy `/v1/admin/keys` alias is limited to the administrator's own keys. Codes from `wingbell pair` without `--admin` and the legacy `/v1/admin/codes` endpoint create a separate ordinary account on redemption.
-
-All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Avoid logging request bodies, responses or authorization headers at the proxy. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.
-
-**Upgrade from a single-owner database.** Back up SQLite first. Upgrade the server before the clients. On first start existing administrator devices and keys stay together. Each existing ordinary device receives a separate account. Create a personal key on that device to receive new messages. To group devices, pair them again using invitations for the same user. Do not run an older single-owner binary against the migrated database. It lacks user filtering. Restore the backup if you need to roll back.
-
-The inbox opens even on unpaired devices. Disconnecting keeps cached messages readable locally and removes the device credential. After pairing again, open **设置 → 本机历史** for earlier inboxes. If you disconnected locally while offline, revoke the old device on the server as well.
-
-### Public listener and device pairing
-
-The default API listen address is `127.0.0.1:8787`. Set `WINGBELL_LISTEN` to another loopback IP and port if needed. Put a TLS reverse proxy on the same host in front of the API port only. Preserve Authorization and WebSocket upgrades. For example, a Caddyfile can contain
+Terminate TLS at the proxy. Restrict the plaintext backend to a trusted network. With the default listener and a proxy on the same host, a Caddyfile can contain the following block.
 
 ```caddy
 push.example.com {
@@ -67,39 +82,154 @@ push.example.com {
 }
 ```
 
-To share a host with other services, set `WINGBELL_PUBLIC_URL` to a directory URL such as `https://push.example.com/wb/`. Use a trailing slash and only letters, digits, hyphens and underscores in each path segment. Use an app version that supports path prefixes. Pair with the full URL and point MCP clients at `https://push.example.com/wb/mcp`. Configure the reverse proxy to remove the prefix once, keeping the upstream routes at `/health`, `/v1/` and `/mcp`. In Nginx, `location /wb/` with `proxy_pass http://127.0.0.1:8787/;` strips the prefix. Forward authorization and WebSocket upgrades on every proxy hop.
+Preserve the Authorization header and WebSocket upgrades on every hop. Avoid logging credentials, request bodies or responses. The paths below are relative to the public base URL.
 
-In a second terminal with the same database path run
+| Path | Purpose |
+|---|---|
+| `health` | Returns HTTP 200 and `{"ok":true}` when the server responds |
+| `mcp` | Agent access with a Bearer key |
+| `v1/live` | Real-time device synchronization over WSS |
+| `v1/pair` | One-time device enrollment |
 
-```sh
-WINGBELL_DB="$HOME/wingbell.db" ./wingbell pair https://push.example.com
+For a shared hostname, use a directory URL such as `https://push.example.com/inbox/`. Each path segment may contain letters, digits, underscores and hyphens. Keep the trailing slash and use a compatible app. Include the prefix in pairing and MCP URLs. Strip it exactly once at the proxy. For example, in Nginx a `location /inbox/` block with `proxy_pass http://127.0.0.1:8787/;` forwards `/inbox/health` to `/health`.
+
+Check the public endpoint before pairing. Adjust the example if you use a path prefix.
+
+```bash
+curl -fsS https://push.example.com/health
 ```
 
-Scan the one-use QR in the app or enter the HTTPS base URL and code manually within ten minutes. Check the host before confirming. Use `wingbell devices` and `wingbell revoke DEVICE_ID` against the same database to manage devices. For recovery after reboot run `wingbell serve` under a process supervisor. Back up SQLite with its online backup API or stop the service before copying.
+### Pairing and device management
+
+When the administrator secret and public URL are set and no administrator device exists, the server prints a new administrator QR code on startup. The first person to redeem the code gains administrator access. Use a private terminal and exclude pairing output from log forwarding.
+
+View the initial QR code in the startup logs.
+
+```bash
+docker compose logs --no-log-prefix --tail 60 wingbell
+```
+
+To replace an expired or exposed code or enroll another administrator, generate a new code.
+
+```bash
+docker compose exec wingbell /wingbell pair https://push.example.com --admin
+```
+
+In **设置 → 配对设备**, scan the QR or enter the full URL and code manually. Verify the address before confirming. Each code expires after ten minutes and can be used once. A new administrator code invalidates previous unused administrator codes. Existing paired devices and MCP keys remain valid.
+
+To remove a lost device, list devices first. Replace `DEVICE_ID` with the ID you intend to revoke.
+
+```bash
+docker compose exec wingbell /wingbell devices
+docker compose exec wingbell /wingbell revoke DEVICE_ID
+```
+
+For a standalone installation, run the appropriate command in a second terminal with the same database path and administrator secret. Omit `--admin` for an ordinary device.
+
+```bash
+./wingbell pair https://push.example.com --admin
+./wingbell pair https://push.example.com
+./wingbell devices
+./wingbell revoke DEVICE_ID
+```
+
+### Manage access in the app
+
+Administrators can create users under **设置 → 用户管理**. Select a user and tap **添加配对码** to generate a one-use invitation. The app renders the QR locally with the full paired URL (including any path prefix) and a code. Send a screenshot privately to the intended user. Each code expires after ten minutes. Administrators can reopen or revoke an unused code from the same user's page. Issue a separate code for each additional device. Deleting a user invalidates that user's codes, keys and device access. It cannot erase local history on a phone.
+
+Every paired user, including the administrator, manages personal keys under **设置 → MCP 密钥管理**. Save the one-time secret as `WINGBELL_API_KEY` in the agent environment. For the example base URL, connect to `https://push.example.com/mcp` with `Authorization: Bearer <client-key>`. Revocation blocks subsequent requests. A key targets its own user's devices, including when no device ID is specified. The server derives the user from the paired device credential on `/v1/keys`. Only administrators may access `/v1/admin/users` and the nested invitation endpoints. The legacy `/v1/admin/keys` alias is limited to the administrator's own keys. Codes from `wingbell pair` without `--admin` and the legacy `/v1/admin/codes` endpoint create a separate ordinary account on redemption.
+
+All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.
+
+The inbox opens even on unpaired devices. Disconnecting keeps cached messages readable locally and removes the device credential. After pairing again, open **设置 → 本机历史** for earlier inboxes. If you disconnected locally while offline, revoke the old device on the server as well.
+
+### Administrator secret rotation
+
+If the administrator secret changes, recreate the container with the new environment or restart the standalone service. Each former administrator device moves to a separate ordinary account. Pending user invitations expire and existing administrator keys stay with the administrator account. Pair again with a new administrator code to regain access.
 
 ## Updating the server
 
-### Compose
+[Back up the database](#backup-and-restore) before upgrading. Binary rollback cannot reverse a schema migration.
 
-Compose sets `WINGBELL_DISABLE_UPDATES=1` so the image determines the executable. Set `WINGBELL_TAG` in `.env` to select a channel or pin a version. The default `latest` tracks stable releases. Use `main` for the development branch, including before the first container release. Stable tags such as `v1.2.3` and commit tags such as `sha-1234567` are available for builds published by the image workflow. Back up SQLite and keep the same database and administrator secret when upgrading.
+**Upgrade from a single-owner database.** Back up SQLite first. Upgrade the server before the clients. On first start existing administrator devices and keys stay together. Each existing ordinary device receives a separate account. Create a personal key on that device to receive new messages. To group devices, pair them again using invitations for the same user. Do not run an older single-owner binary against the migrated database. It lacks user filtering. Restore the backup if you need to roll back.
 
-```sh
-docker compose pull
-docker compose up -d --wait
+### In-app updates
+
+In-app updates are enabled by default. An administrator opens **设置 → 后端更新** and confirms installation. Ordinary devices and MCP keys cannot install updates. Only newer stable [GitHub Releases](https://github.com/sunflower2333/WingBell/releases) are eligible. Pushing a branch alone does not publish an in-app update.
+
+The connection drops briefly during activation. The launcher prefers a newer installed worker in `/data/.wingbell-updates` across container replacements. Check the running version in the app, as it can differ from the version bundled with the image.
+
+### Compose image and configuration
+
+To upgrade the image, verify the target tag in GHCR, then set `WINGBELL_TAG` in `.env`. Published tags include stable versions such as `v1.2.3` and commit tags such as `sha-1234567`. Keep the same data volume and administrator secret.
+
+```bash
+docker compose pull wingbell
+docker compose up -d --wait --wait-timeout 120 wingbell
 docker compose ps
 ```
 
-For a local source build, run `docker buildx build --load -t wingbell:local .` in `server/`. The publishing workflow selects the `prebuilt` target to package the verified Linux archives from the same run.
+For configuration changes alone, use `docker compose up -d --wait`. A plain `docker compose restart` retains the previous environment. To pin the running executable, choose a compatible image and set `WINGBELL_DISABLE_UPDATES=1`. For standalone installations, set the same variable in the service environment and restart the service.
 
-### Standalone binary
+### Release verification and rollback
 
-Install [the first update-capable build](https://github.com/sunflower2333/WingBell/releases) manually once. In an administrator inbox open **设置 → 后端更新** and tap the version button. The app polls until the requested version responds. Reopening the page after a connection loss checks the running version. Ordinary devices and MCP keys cannot perform updates.
+The Linux launcher supports amd64 and arm64. The worker queries the public GitHub releases API without a token. It accepts only a newer stable `vMAJOR.MINOR.PATCH` release of `sunflower2333/WingBell`. It verifies the archive size and SHA-256 against release metadata and extracts a single executable. Protect release tags and workflow edits since the updater trusts these GitHub permissions.
 
-The Linux launcher runs on amd64 and arm64. The worker uses the public GitHub releases API without a token. Only a newer stable `vMAJOR.MINOR.PATCH` release of `sunflower2333/WingBell` is eligible. The server selects the matching archive, checks its size and SHA-256 against GitHub release metadata and extracts a single executable. This trusts the repository and GitHub release permissions. Restrict release tags and workflow edits to trusted maintainers.
+The service user needs a private, writable, executable directory. The default is `.wingbell-updates` beside the database. Set `WINGBELL_UPDATE_DIR` to select a separate persistent directory. The launcher keeps the original binary. A candidate has 30 seconds to open SQLite and bind the API listener before the launcher activates it. If startup fails, the launcher retries with the previous worker. The app polls until the requested version responds. Reopen the update page after a connection loss to check the running version.
 
-The service user needs a private, writable, executable directory. By default it is `.wingbell-updates` beside the database, under `/data` in Compose. Set `WINGBELL_UPDATE_DIR` to choose a separate persistent path. The launcher keeps the original binary. A new worker has 30 seconds to open SQLite and bind the listener before it replaces the active binary on disk. Startup failure triggers a retry with the previous version. Back up SQLite before upgrading. Binary rollback cannot reverse a schema migration. Set `WINGBELL_DISABLE_UPDATES=1` in the service environment to start the original binary directly and disable installation.
+## Backup and restore
 
-For maintainers, push a new stable version tag on a tested commit, for example `git tag v0.2.0 && git push origin v0.2.0`. The server workflow verifies the tag, tests both the service and launcher, and publishes both Linux archives with `SHA256SUMS`. Keep the default version in `internal/update/release.go` aligned for Docker builds. App builds remain separate.
+Compose stores SQLite and any installed worker under `/data`. Keep the same volume and Compose project name across container replacements. Avoid `docker compose down -v` because it removes project volumes. For a bind mount, create the directory with mode 0700 and owner 65532:65532. In-app updates require permission to execute files there.
+
+### Back up a running Compose service
+
+The following command briefly stops the service, archives its data using a temporary container and restarts the service on exit. It saves the configuration alongside the archive. Encrypt the backup and store a copy separately. Include any credentials provided outside `.env` in your recovery plan.
+
+```bash
+(
+  set -eu
+  umask 077
+  backup=$(mktemp -d "$HOME/wingbell-backup.XXXXXXXX")
+  cp .env compose.yaml "$backup/"
+  docker compose stop wingbell
+  trap 'docker compose up -d --pull never --wait wingbell' EXIT
+  docker compose run --rm --no-deps -T --entrypoint tar wingbell \
+    -C /data -czf - . > "$backup/data.tar.gz"
+  tar -tzf "$backup/data.tar.gz" > /dev/null
+  printf '%s\n' "$backup"
+)
+```
+
+### Restore a Compose backup
+
+Stop the old instance. Place trusted copies of `compose.yaml`, `.env` and `data.tar.gz` in a new private directory. Verify the administrator secret, image version and destination mount. Use an empty volume or directory. The backup may contain an executable, so restore on a compatible architecture.
+
+```bash
+chmod 600 .env
+docker compose pull wingbell
+docker compose run --rm --no-deps -T --entrypoint tar wingbell \
+  -C /data -xzf - < data.tar.gz
+docker compose up -d --wait --wait-timeout 120 wingbell
+docker compose ps
+```
+
+Check the public health endpoint, device list and administrator access. For a standalone deployment, use SQLite's online backup API or stop the service before copying the database and its sidecar files. Preserve the service environment and update directory.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No service after reboot | Confirm Docker is running and check `docker compose ps -a`. The `unless-stopped` policy preserves manual stops. Run `docker compose up -d --wait` to start again. |
+| Startup failure | In a private terminal, run `docker compose logs --tail 80 wingbell`. Check the secret, database permissions, port conflicts and HTTPS base URL. |
+| HTTP errors or missing sync | Test the backend and public health endpoints separately. The root URL can return 404. Unauthenticated MCP requests should return 401. Check prefix handling and WebSocket headers. |
+| App reports that updates are disabled | Run `docker compose exec wingbell printenv WINGBELL_DISABLE_UPDATES`. The default is `0`. Check older templates for a hardcoded `1`, shell overrides and `.env`. Apply changes with `docker compose up -d --wait`. |
+| Missing history after an upgrade | Check the Compose project name, volume and `WINGBELL_DATA`. Locate the original database before removing any volumes. |
+
+## Publishing releases
+
+Push a stable tag on a tested commit, for example `git tag v0.2.0 && git push origin v0.2.0`. The [server workflow](../.github/workflows/mcp.yml) verifies the tag, tests the service and launcher, publishes both Linux archives with `SHA256SUMS`, then packages the verified binaries using the `prebuilt` Docker target. App builds run separately. Keep the source version in `internal/update/release.go` aligned with the release.
+
+For a local source build, run `docker buildx build --load -t wingbell:local .` in `server/`.
 
 ## Android Live Updates
 
