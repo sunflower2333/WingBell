@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'inbox.dart';
+import 'device_manager.dart';
 
 class UserManager extends StatefulWidget {
   const UserManager({super.key, required this.box});
@@ -205,6 +206,8 @@ class _Invites extends StatefulWidget {
 }
 
 class _InvitesState extends State<_Invites> {
+  final panel = GlobalKey<DevicePanelState>();
+  final scroll = ScrollController();
   String get id => widget.user['id'];
   String get name => widget.user['name'];
   List<Json>? codes;
@@ -230,6 +233,7 @@ class _InvitesState extends State<_Invites> {
   @override
   void dispose() {
     timer?.cancel();
+    scroll.dispose();
     super.dispose();
   }
 
@@ -243,6 +247,10 @@ class _InvitesState extends State<_Invites> {
       final data =
           await widget.box.manageUsers('GET', userId: id, codes: true) as List;
       if (!mounted) return;
+      if (!silent ||
+          codes?.any((c) => !data.any((g) => g['id'] == c['id'])) == true) {
+        panel.currentState?.reload();
+      }
       setState(() {
         codes = data.cast<Json>();
         if (!codes!.any((c) => c['id'] == selected)) {
@@ -263,25 +271,44 @@ class _InvitesState extends State<_Invites> {
     }
   }
 
-  Future<void> add() async {
+  Future<void> add({String? replace}) async {
     if (busy) return;
     setState(() => busy = true);
     try {
       final code =
-          await widget.box.manageUsers('POST', userId: id, codes: true) as Json;
+          replace == null
+              ? await widget.box.manageUsers('POST', userId: id, codes: true)
+                  as Json
+              : await widget.box.replacementCode(id, replace);
       if (!mounted) return;
       setState(() {
         selected = code['id'];
-        codes = [code, ...?codes];
+        codes = [
+          code,
+          ...?codes?.where(
+            (g) => replace == null || g['replaces_device'] != replace,
+          ),
+        ];
         error = null;
       });
+      if (scroll.hasClients) scroll.jumpTo(0);
     } on Object {
       if (mounted) {
         setState(() => error = '未能确认配对码，请刷新后重试。');
+        if (scroll.hasClients) scroll.jumpTo(0);
       }
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  void deviceRemoved(String device) {
+    setState(() {
+      codes?.removeWhere((g) => g['replaces_device'] == device);
+      if (codes?.any((g) => g['id'] == selected) != true) {
+        selected = codes?.firstOrNull?['id'];
+      }
+    });
   }
 
   Future<void> remove({String? codeId}) async {
@@ -368,6 +395,11 @@ class _InvitesState extends State<_Invites> {
             fontWeight: FontWeight.w700,
           ),
         ),
+        if (grant['replaces_device'] != null)
+          Text(
+            '替换设备 · ${grant['replaces_device']}',
+            textAlign: TextAlign.center,
+          ),
         const SizedBox(height: 8),
         Text(
           site,
@@ -452,6 +484,7 @@ class _InvitesState extends State<_Invites> {
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 680),
                           child: ListView(
+                            controller: scroll,
                             padding: const EdgeInsets.fromLTRB(18, 10, 18, 32),
                             children: [
                               if (codes == null && busy)
@@ -469,7 +502,9 @@ class _InvitesState extends State<_Invites> {
                                   children: [
                                     for (final (i, g) in codes!.indexed)
                                       ChoiceChip(
-                                        label: Text('配对码 ${codes!.length - i}'),
+                                        label: Text(
+                                          '${g['replaces_device'] == null ? '配对码' : '替换码'} ${codes!.length - i}',
+                                        ),
                                         selected: g['id'] == selected,
                                         onSelected:
                                             (_) => setState(
@@ -481,8 +516,10 @@ class _InvitesState extends State<_Invites> {
                               if (grant != null) ...[
                                 card(grant),
                                 const SizedBox(height: 12),
-                                const Text(
-                                  '可截图发给该用户。请勿公开分享。',
+                                Text(
+                                  grant['replaces_device'] == null
+                                      ? '可截图发给该用户。请勿公开分享。'
+                                      : '扫码配对后将移除原设备，设备总数不变。请勿公开分享。',
                                   textAlign: TextAlign.center,
                                 ),
                               ] else if (codes != null)
@@ -510,6 +547,14 @@ class _InvitesState extends State<_Invites> {
                                           : () => remove(codeId: grant['id']),
                                   child: const Text('撤销此配对码'),
                                 ),
+                              const SizedBox(height: 18),
+                              DevicePanel(
+                                key: panel,
+                                box: widget.box,
+                                userId: id,
+                                onReplace: (device) => add(replace: device),
+                                onRemoved: deviceRemoved,
+                              ),
                               const SizedBox(height: 28),
                               TextButton.icon(
                                 onPressed: busy ? null : () => remove(),

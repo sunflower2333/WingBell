@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'inbox.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'key_manager.dart';
+import 'device_manager.dart';
 import 'user_manager.dart';
 import 'about.dart';
 import 'app_update.dart';
@@ -269,15 +270,75 @@ class PairView extends StatefulWidget {
 }
 
 class _PairViewState extends State<PairView> {
-  final server = TextEditingController(),
-      code = TextEditingController(),
-      name = TextEditingController(text: Platform.isIOS ? 'iPhone' : 'Android');
+  final server = TextEditingController(), code = TextEditingController();
   bool busy = false;
   String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onSkip != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && Theme.of(context).platform == TargetPlatform.android) {
+          _showBatteryReminder();
+        }
+      });
+    }
+  }
+
+  Future<void> _showBatteryReminder() async {
+    const key = 'batteryReminderShown';
+    try {
+      if (await storage.read(key: key) == 'yes') return;
+    } on Object {
+      // Leave setup usable if secure storage is temporarily unavailable.
+      return;
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final choice = showDialog<bool>(
+      context: context,
+      builder:
+          (context) => AlertDialog(
+            icon: const Icon(Icons.battery_saver_outlined),
+            title: const Text('避免错过消息'),
+            content: const Text(
+              '请在羽铃的「耗电管理」或「电池」中选择「完全允许后台行为」或「不受限制」。'
+              '这有助于及时收到消息和任务进度，但可能会增加耗电。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('暂不设置'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('去设置'),
+              ),
+            ],
+          ),
+    );
+    try {
+      await storage.write(key: key, value: 'yes');
+    } on Object {
+      // The user's choice still works if the reminder cannot be saved.
+    }
+    if (await choice != true || !mounted) return;
+    // Vendor background controls are on the app details page.
+    try {
+      if (await openAppSettings()) return;
+    } on PlatformException {
+      // Show the manual route below.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请长按羽铃图标，进入「应用详情」设置后台运行权限')));
+    }
+  }
+
   @override
   void dispose() {
     server.dispose();
-    name.dispose();
     code.dispose();
     super.dispose();
   }
@@ -303,7 +364,6 @@ class _PairViewState extends State<PairView> {
       error = null;
     });
     try {
-      if (name.text.trim().isEmpty) throw const FormatException();
       if (widget.previous.paired) {
         // Opening the scanner or canceling photo selection must keep the session.
         serverUri(server.text);
@@ -315,12 +375,19 @@ class _PairViewState extends State<PairView> {
           return;
         }
       }
-      final b = await Inbox.pair(
-        server.text,
-        code.text,
-        name.text,
-        widget.previous,
-      );
+      final b = await Inbox.pair(server.text, code.text, widget.previous);
+      if (widget.previous.paired) {
+        // A replacement invitation may already have revoked this session.
+        try {
+          await widget.previous.unlink(replaced: true);
+        } on Object {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('已完成新配对。旧配对可能仍然有效，请在原账号的设备列表中核对。')),
+            );
+          }
+        }
+      }
       if (!mounted) {
         b.dispose();
         return;
@@ -350,7 +417,10 @@ class _PairViewState extends State<PairView> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !busy, child: pairingForm(context));
+
+  Widget pairingForm(BuildContext context) {
     final t = Theme.of(context), cs = t.colorScheme;
     return Scaffold(
       appBar: AppBar(
@@ -730,7 +800,7 @@ class _MailState extends State<Mail> {
             title: Text(replacing ? '重新配对？' : '解除配对？'),
             content: Text(
               replacing
-                  ? '将先解除当前配对，再使用新配对码连接服务器。本机历史消息会保留。'
+                  ? '新配对成功后将解除本机原有配对，历史消息会保留。'
                   : '将停止接收新消息。已保存在本机的消息仍可查看、搜索和删除。',
             ),
             actions: [
@@ -746,6 +816,7 @@ class _MailState extends State<Mail> {
           ),
     );
     if (yes != true || !mounted) return false;
+    if (replacing) return true;
     try {
       await box.unlink();
     } on Object {
@@ -780,7 +851,7 @@ class _MailState extends State<Mail> {
         return false;
       }
     }
-    if (mounted && !replacing) Navigator.pop(context);
+    if (mounted) Navigator.pop(context);
     return true;
   }
 
@@ -869,11 +940,24 @@ class _MailState extends State<Mail> {
             ]),
             if (box.connectedDevice)
               group('账号与访问', [
+                ListTile(
+                  leading: const Icon(Icons.devices_outlined),
+                  title: const Text('我的设备'),
+                  subtitle: const Text('查看已配对设备，移除旧设备'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap:
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => MyDevices(box: box),
+                        ),
+                      ),
+                ),
                 if (box.admin)
                   ListTile(
                     leading: const Icon(Icons.manage_accounts_outlined),
                     title: const Text('用户管理'),
-                    subtitle: const Text('创建用户、分发配对码'),
+                    subtitle: const Text('管理用户、设备和配对码'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap:
                         () => Navigator.push(

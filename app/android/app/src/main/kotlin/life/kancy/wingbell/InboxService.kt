@@ -1,6 +1,5 @@
 package life.kancy.wingbell
 
-import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,13 +11,9 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
-import android.provider.Settings
 import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -26,37 +21,14 @@ import io.flutter.embedding.engine.dart.DartExecutor
 private const val DELIVERY_ID = 43
 private const val DELIVERY_CHANNEL = "wingbell_delivery"
 private const val EXIT = "life.kancy.wingbell.EXIT"
-private const val ACQUIRE = "life.kancy.wingbell.ACQUIRE_WAKE_LOCK"
-private const val RELEASE = "life.kancy.wingbell.RELEASE_WAKE_LOCK"
 
 // A stale notification action must never start a new receiver service.
 class InboxActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        InboxRuntime.service?.handleAction(intent.action)
-    }
-}
-
-// Android 12+ requires the notification to launch an activity directly when
-// the action needs to show system UI. Never prompt on service startup.
-class WakeLockActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        try {
-            val service = InboxRuntime.service ?: return
-            if (savedInstanceState != null || !service.acquireWakeLock()) return
-            val power = getSystemService(PowerManager::class.java)
-            if (power.isIgnoringBatteryOptimizations(packageName)) return
-
-            val app = Uri.fromParts("package", packageName, null)
-            val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app)
-            runCatching { startActivity(request) }.recoverCatching {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            }.recoverCatching {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app))
-            }.onFailure { Log.w("WingBell", "Battery settings unavailable", it) }
-        } finally {
-            finish()
-        }
+        if (intent.action != EXIT) return
+        val service = InboxRuntime.service ?: return
+        InboxRuntime.exit()
+        service.stopSelf()
     }
 }
 
@@ -140,71 +112,29 @@ class InboxService : Service() {
     private var displayed: InboxStatus? = null
     private var awaitingPermission = false
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
-    private var wakeLock: PowerManager.WakeLock? = null
 
-    private fun action(id: String, label: String, icon: Int): Notification.Action {
-        val pending = if (id == ACQUIRE) {
-            val intent = Intent(this, WakeLockActivity::class.java).setAction(id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-        } else {
-            val intent = Intent(this, InboxActionReceiver::class.java).setAction(id)
-            PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-        }
-        return Notification.Action.Builder(Icon.createWithResource(this, icon), label, pending).build()
+    private fun exitAction(): Notification.Action {
+        val intent = Intent(this, InboxActionReceiver::class.java).setAction(EXIT)
+        val pending = PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+        val icon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel)
+        return Notification.Action.Builder(icon, "exit", pending).build()
     }
 
-    fun acquireWakeLock(): Boolean {
-        if (wakeLock?.isHeld == true || InboxRuntime.status == null) return false
-        // The user-controlled CPU lock and the system's Doze exemption are independent.
-        wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WingBell:Inbox")
-            .apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-        refreshNotice(actionsChanged = true)
-        return true
-    }
-
-    private fun releaseWakeLock() {
-        wakeLock?.let { if (it.isHeld) it.release() }
-        wakeLock = null
-    }
-
-    fun handleAction(action: String?) {
-        when (action) {
-            EXIT -> {
-                releaseWakeLock()
-                InboxRuntime.exit()
-                stopSelf()
-                return
-            }
-            RELEASE -> releaseWakeLock()
-            else -> return
-        }
-        refreshNotice(actionsChanged = true)
-    }
-
-    fun refreshNotice(actionsChanged: Boolean = false) {
+    fun refreshNotice() {
         val current = InboxRuntime.status ?: InboxStatus()
         val offline = connectivity.activeNetwork == null
         val status = if (offline) current.copy(connection = "disconnected") else current
         val manager = getSystemService(NotificationManager::class.java)
         val allowed = Build.VERSION.SDK_INT < 24 || manager.areNotificationsEnabled()
-        if (!actionsChanged && displayed == status && !(awaitingPermission && allowed)) return
+        if (displayed == status && !(awaitingPermission && allowed)) return
         val label = when (status.connection) {
             "connected" -> "已连接"
             "reconnecting" -> "正在重连"
             else -> "未连接"
         }
-        val wakeAction = if (wakeLock?.isHeld == true)
-            action(RELEASE, "release wake lock", android.R.drawable.ic_lock_idle_lock)
-        else action(ACQUIRE, "acquire wake lock", android.R.drawable.ic_lock_idle_lock)
         val notice = noticeBuilder().setContentTitle("羽铃 · $label")
             .setContentText("已读 ${status.read} · 未读 ${status.unread} · 待回复 ${status.pending}")
-            .addAction(action(EXIT, "exit", android.R.drawable.ic_menu_close_clear_cancel))
-            .addAction(wakeAction)
+            .addAction(exitAction())
             .build()
         // Pairing may start the service before the notification permission prompt.
         if (displayed == null || (awaitingPermission && allowed)) {
@@ -279,7 +209,6 @@ class InboxService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
-        releaseWakeLock()
         InboxRuntime.service = null
         callback?.let { connectivity.unregisterNetworkCallback(it) }
         callback = null

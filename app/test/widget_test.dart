@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:wingbell/about.dart';
+import 'package:wingbell/device_manager.dart';
+import 'package:wingbell/user_manager.dart';
 import 'package:wingbell/feather_bell.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,9 +20,31 @@ import 'package:wingbell/push.dart';
 class _Api extends Api {
   _Api() : super(Uri.https('unit.invalid'));
   Json? sent;
+  final devices = <Json>[];
+  final calls = <String>[];
 
   @override
   Future<dynamic> call(String method, String path, [Json? body]) async {
+    calls.add('$method $path');
+    if (method == 'GET' &&
+        (path == '/v1/me/devices' || path == '/v1/admin/users/user/devices')) {
+      return List<Json>.of(devices);
+    }
+    if (method == 'DELETE' && path == '/v1/me/devices/0123456789abcdef') {
+      devices.removeWhere((d) => d['id'] == '0123456789abcdef');
+      return null;
+    }
+    if (method == 'POST' &&
+        path ==
+            '/v1/admin/users/user/devices/0123456789abcdef/replacement-code') {
+      return {
+        'id': 'replacement',
+        'code': 'fedcba9876543210fedcba9876543210',
+        'expires': now + 600,
+        'replaces_device': '0123456789abcdef',
+      };
+    }
+    if (method == 'DELETE' && path == '/v1/device') throw ApiError(401);
     if (method != 'POST' || path != '/v1/reply') throw StateError(path);
     sent = body;
     return null;
@@ -116,6 +140,104 @@ class _AdminInbox extends _MemberInbox {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+    'Retiring a replaced pairing cannot overwrite the new session',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({'session': 'new-session'});
+      final old = _Inbox();
+      addTearDown(old.dispose);
+      await old.unlink(replaced: true);
+      expect(old.paired, isFalse);
+      expect(await storage.read(key: 'session'), 'new-session');
+    },
+  );
+
+  testWidgets('Members can identify, label and revoke their other devices', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    tester.view.physicalSize = const Size(360, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final box = _MemberInbox();
+    addTearDown(box.dispose);
+    final api = box.api as _Api;
+    api.devices.addAll([
+      {'id': box.id, 'created_at': now},
+      {'id': '0123456789abcdef', 'created_at': 0},
+    ]);
+    await tester.pumpWidget(MaterialApp(home: MyDevices(box: box)));
+    await tester.pumpAndSettle();
+    expect(find.text('已配对设备（2 台）'), findsOneWidget);
+    expect(find.text('本机'), findsOneWidget);
+    expect(find.text('配对时间未知'), findsOneWidget);
+    expect(api.calls, ['GET /v1/me/devices']);
+    await expectLater(
+      box.listDevices(userId: 'user'),
+      throwsA(isA<ApiError>()),
+    );
+    await expectLater(box.revokeDevice(box.id), throwsA(isA<ApiError>()));
+    await tester.tap(find.byTooltip('管理设备 device'));
+    await tester.pumpAndSettle();
+    expect(find.text('移除设备'), findsNothing);
+    await tester.tap(find.text('编辑备注'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '常用设备');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('刷新设备'));
+    await tester.pumpAndSettle();
+    expect(find.text('常用设备'), findsOneWidget);
+    expect(find.text('device'), findsOneWidget);
+    expect(api.calls, ['GET /v1/me/devices', 'GET /v1/me/devices']);
+    for (final confirm in [false, true]) {
+      await tester.tap(find.byTooltip('管理设备 0123456789abcdef'));
+      await tester.pumpAndSettle();
+      expect(find.text('替换设备'), findsNothing);
+      await tester.tap(find.text('移除设备'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(confirm ? '确认移除' : '取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('已配对设备（${confirm ? 1 : 2} 台）'), findsOneWidget);
+    }
+    expect(api.calls.where((call) => call.startsWith('DELETE')), [
+      'DELETE /v1/me/devices/0123456789abcdef',
+    ]);
+  });
+
+  testWidgets(
+    'Admin issues a targeted replacement and sees the new pairing after redemption',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final box = _AdminInbox();
+      addTearDown(box.dispose);
+      box.users.add({'name': '小林', 'id': 'user', 'devices': 1, 'codes': 0});
+      final api = box.api as _Api;
+      api.devices.add({'id': '0123456789abcdef', 'created_at': now});
+      await tester.pumpWidget(MaterialApp(home: UserManager(box: box)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('小林'));
+      await tester.pumpAndSettle();
+      expect(find.text('已配对设备（1 台）'), findsOneWidget);
+      await tester.tap(find.byTooltip('管理设备 0123456789abcdef'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('替换设备'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('生成替换码'));
+      await tester.pumpAndSettle();
+      expect(find.text('替换设备 · 0123456789abcdef'), findsOneWidget);
+      expect(find.text('fedcba9876543210fedcba9876543210'), findsOneWidget);
+      api.devices.single['id'] = 'fedcba9876543210';
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      expect(find.text('fedcba9876543210'), findsOneWidget);
+      expect(find.text('已配对设备（1 台）'), findsOneWidget);
+      expect(find.text('替换设备 · 0123456789abcdef'), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    },
+  );
+  test(
     'Unpair and restart preserve history without device credentials',
     () async {
       FlutterSecureStorage.setMockInitialValues({});
@@ -167,6 +289,7 @@ void main() {
       }
 
       await showDrawer(ordinary);
+      expect(find.text('我的设备'), findsOneWidget);
       await tester.tap(find.text('重新配对'));
       await tester.pumpAndSettle();
       expect(find.text('扫描配对二维码'), findsOneWidget);
@@ -587,6 +710,51 @@ void main() {
     expect(find.text('License text'), findsOneWidget);
   });
 
+  testWidgets('Battery reminder opens app details only on explicit consent', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    const permissions = MethodChannel(
+      'flutter.baseflow.com/permissions/methods',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(permissions, (call) async {
+      calls.add(call.method);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(permissions, null));
+
+    await tester.pumpWidget(const WingBell(showSetup: true));
+    await tester.pumpAndSettle();
+    expect(find.text('避免错过消息'), findsOneWidget);
+    expect(calls, isEmpty);
+    await tester.tap(find.text('去设置'));
+    await tester.pumpAndSettle();
+    expect(calls, ['openAppSettings']);
+    expect(find.text('配对设备'), findsOneWidget);
+
+    // A fresh launch before pairing must not repeat the reminder.
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(await needsSetup(null), isTrue);
+    await tester.pumpWidget(const WingBell(showSetup: true));
+    await tester.pumpAndSettle();
+    expect(find.text('避免错过消息'), findsNothing);
+    expect(find.text('跳过'), findsOneWidget);
+  });
+
+  testWidgets(
+    'iOS setup skips the Android battery reminder',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await tester.pumpWidget(const WingBell(showSetup: true));
+      await tester.pumpAndSettle();
+      expect(find.text('避免错过消息'), findsNothing);
+      expect(find.text('配对设备'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('First launch can skip pairing once and return from Settings', (
     tester,
   ) async {
@@ -597,6 +765,12 @@ void main() {
     expect(await needsSetup(null), isTrue);
     await tester.pumpWidget(const WingBell(showSetup: true));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('暂不设置'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(const WingBell(showSetup: true));
+    await tester.pumpAndSettle();
+    expect(find.text('避免错过消息'), findsNothing);
     expect(find.text('配对设备'), findsOneWidget);
     expect(find.byType(FeatherBell), findsOneWidget);
     expect(find.text('收件箱'), findsNothing);

@@ -115,8 +115,8 @@ class Inbox extends ChangeNotifier {
   DeliveryStatus? _lastStatus;
   List<String> routes = [];
   WebSocket? _socket;
-  Timer? _retry, _refresh;
-  int _generation = 0, _attempt = 0;
+  Timer? _retry, _refresh, _syncRetry;
+  int _generation = 0, _attempt = 0, _syncAttempt = 0;
   Future<void> _writing = Future.value();
   Inbox(this.id, this.api, this.file) {
     push = PushBridge(sync, configure);
@@ -162,12 +162,7 @@ class Inbox extends ChangeNotifier {
     return box;
   }
 
-  static Future<Inbox> pair(
-    String url,
-    String code,
-    String name,
-    Inbox previous,
-  ) async {
+  static Future<Inbox> pair(String url, String code, Inbox previous) async {
     final api = Api(serverUri(url));
     try {
       if (!validPairingCode(code.trim())) {
@@ -175,7 +170,8 @@ class Inbox extends ChangeNotifier {
       }
       final Json s = await api.call('POST', '/v1/pair', {
         'code': code.trim(),
-        'name': name.trim(),
+        // Older servers require these two fields. Never send the hardware model.
+        'name': 'WingBell',
         'platform': Platform.operatingSystem,
       });
       if (!RegExp(r'^[a-f0-9]{16}$').hasMatch(s['id']) ||
@@ -220,16 +216,51 @@ class Inbox extends ChangeNotifier {
     String? name,
     String? keyId,
   }) async {
-    if (!connectedDevice) throw ApiError(401);
     final path =
         keyId == null ? '/v1/keys' : '/v1/keys/${Uri.encodeComponent(keyId)}';
+    return _memberCall(method, path, name == null ? null : {'name': name});
+  }
+
+  Future<dynamic> _memberCall(String method, String path, [Json? body]) async {
+    if (!connectedDevice) throw ApiError(401);
     try {
-      return await api.call(method, path, name == null ? null : {'name': name});
+      return await api.call(method, path, body);
     } on ApiError catch (e) {
       _checkError(e);
       rethrow;
     }
   }
+
+  Future<dynamic> _devices(
+    String method,
+    String? userId, [
+    String? deviceId,
+    bool replace = false,
+  ]) {
+    final path = [
+      if (userId == null)
+        '/v1/me'
+      else
+        '/v1/admin/users/${Uri.encodeComponent(userId)}',
+      'devices',
+      if (deviceId != null) Uri.encodeComponent(deviceId),
+      if (replace) 'replacement-code',
+    ].join('/');
+    return userId == null
+        ? _memberCall(method, path)
+        : _adminCall(method, path);
+  }
+
+  Future<List<Json>> listDevices({String? userId}) async =>
+      (await _devices('GET', userId) as List).cast<Json>();
+
+  Future<void> revokeDevice(String deviceId, {String? userId}) async {
+    if (deviceId == id) throw ApiError(409);
+    await _devices('DELETE', userId, deviceId);
+  }
+
+  Future<Json> replacementCode(String userId, String deviceId) async =>
+      await _devices('POST', userId, deviceId, true) as Json;
 
   Future<dynamic> manageUsers(
     String method, {
@@ -363,7 +394,14 @@ class Inbox extends ChangeNotifier {
       final previousCount = items.length;
       _prune();
       if (previousCount != items.length) _update();
-      if (!_background || !online || _pending.isNotEmpty) sync();
+      // A connected socket can miss an invalidation. Bound stale progress
+      // without polling idle inboxes in the background.
+      if (!_background ||
+          !online ||
+          _pending.isNotEmpty ||
+          items.any((m) => m['display'] == 'live')) {
+        sync();
+      }
       if (Platform.isAndroid) _flushReplies();
       if (_dirty) configure();
     });
@@ -448,6 +486,8 @@ class Inbox extends ChangeNotifier {
     online = false;
     ++_generation;
     _retry?.cancel();
+    _syncRetry?.cancel();
+    _syncAttempt = 0;
     _refresh?.cancel();
     _socket?.close();
     _socket = null;
@@ -513,6 +553,7 @@ class Inbox extends ChangeNotifier {
       _repeat = true;
       return;
     }
+    _syncRetry?.cancel();
     _syncing = true;
     try {
       do {
@@ -566,8 +607,15 @@ class Inbox extends ChangeNotifier {
           await _save();
         }
       } while (_repeat && !closed);
+      _syncAttempt = 0;
     } on Object catch (e) {
       _checkError(e);
+      // A successful WebSocket hint does not guarantee the HTTP fetch worked.
+      // Retry independently of the next hint or foreground transition.
+      if (active && connectedDevice && !_exited) {
+        final delay = 2 << (_syncAttempt++).clamp(0, 5);
+        _syncRetry = Timer(Duration(seconds: delay), sync);
+      }
     } finally {
       _syncing = false;
     }
@@ -640,7 +688,7 @@ class Inbox extends ChangeNotifier {
     return restored.length;
   }
 
-  Future<void> unlink({bool localOnly = false}) async {
+  Future<void> unlink({bool localOnly = false, bool replaced = false}) async {
     if (!paired) return;
     await _save();
     if (!localOnly && !revoked) {
@@ -650,10 +698,13 @@ class Inbox extends ChangeNotifier {
         if (e.status != 401) rethrow;
       }
     }
-    await storage.write(
-      key: 'session',
-      value: jsonEncode({...archive, 'archives': archives}),
-    );
+    // A successful re-pair already persisted the new session and its archives.
+    if (!replaced) {
+      await storage.write(
+        key: 'session',
+        value: jsonEncode({...archive, 'archives': archives}),
+      );
+    }
     paired = false;
     _admin = false;
     pause();

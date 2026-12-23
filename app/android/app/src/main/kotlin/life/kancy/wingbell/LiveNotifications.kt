@@ -14,7 +14,10 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
@@ -25,6 +28,9 @@ private const val REPLIES = "wingbell_pending_replies"
 private const val INPUT = "answer"
 private const val ENTRY = 41
 private const val REPLY_ENTRY = 42
+private const val FINISHED_ENTRY = 44
+private const val FINISH_DISPLAY_MS = 3_000L
+private const val FINISH_FALLBACK_MS = FINISH_DISPLAY_MS + 2_000L
 private const val OPEN_QUESTION = "life.kancy.wingbell.OPEN_QUESTION/"
 
 private fun Context.manager() = getSystemService(NotificationManager::class.java)
@@ -85,6 +91,8 @@ class LiveNotifications(private val context: Context, messenger: BinaryMessenger
     private val channel = MethodChannel(messenger, "wingbell/live")
     private val taps = MethodChannel(messenger, "wingbell/notificationTap")
     private val manager = context.manager()
+    private val main = Handler(Looper.getMainLooper())
+    private val pendingFinishes = mutableMapOf<String, Runnable>()
     private val wake: () -> Unit = { channel.invokeMethod("replyReady", null) }
 
     init {
@@ -151,8 +159,11 @@ class LiveNotifications(private val context: Context, messenger: BinaryMessenger
                         result.success(null)
                     }
                     "cancel" -> {
-                        manager.cancel(call.arguments as String, ENTRY)
-                        manager.cancel(call.arguments as String, REPLY_ENTRY)
+                        val tag = call.arguments as String
+                        cancelFinish(tag)
+                        manager.cancel(tag, ENTRY)
+                        manager.cancel(tag, REPLY_ENTRY)
+                        manager.cancel(tag, FINISHED_ENTRY)
                         result.success(null)
                     }
                     "pending" -> result.success(pending(call.arguments as String))
@@ -171,6 +182,8 @@ class LiveNotifications(private val context: Context, messenger: BinaryMessenger
                         result.success(null)
                     }
                     "clear" -> {
+                        pendingFinishes.values.forEach { main.removeCallbacks(it) }
+                        pendingFinishes.clear()
                         context.replies().edit().clear().apply()
                         manager.cancelAll()
                         result.success(null)
@@ -225,6 +238,56 @@ class LiveNotifications(private val context: Context, messenger: BinaryMessenger
         return rows
     }
 
+    private fun cancelFinish(tag: String) {
+        pendingFinishes.remove(tag)?.let { main.removeCallbacks(it) }
+    }
+
+    private fun finishTask(tag: String, text: String, expiresAt: Long, result: Notification.Builder) {
+        fun postResult() {
+            // Keep the ordinary result separate so vendor UIs retire the live card.
+            manager.cancel(tag, ENTRY)
+            val remaining = expiresAt - System.currentTimeMillis()
+            if (remaining <= 0) return
+            if (Build.VERSION.SDK_INT >= 26) result.setTimeoutAfter(remaining)
+            manager.notify(tag, FINISHED_ENTRY, result.build())
+        }
+
+        // Never promote a standalone result or revive a dismissed task on sync.
+        if (Build.VERSION.SDK_INT < 36 || manager.activeNotifications.none {
+                it.tag == tag && it.id == ENTRY &&
+                    (it.notification.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
+            }) {
+            postResult()
+            return
+        }
+        val ttl = expiresAt - System.currentTimeMillis()
+        if (ttl <= 0) {
+            manager.cancel(tag, ENTRY)
+            return
+        }
+        val ending = context.builder(TASKS)
+            .setContentTitle("羽铃 · 任务已结束")
+            .setContentText(text)
+            .setShortCriticalText("任务已结束")
+            .setOngoing(true).setOnlyAlertOnce(true)
+            // A simultaneous timeout and cancel can expire another task on ColorOS.
+            // Use the OS timeout only as a fallback if the process stops.
+            .setTimeoutAfter(minOf(ttl, FINISH_FALLBACK_MS))
+            .addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
+        manager.notify(tag, ENTRY, ending.build())
+        if (ttl <= FINISH_DISPLAY_MS) return
+        val finish = Runnable {
+            pendingFinishes.remove(tag)
+            try {
+                postResult()
+            } catch (e: RuntimeException) {
+                Log.w("WingBell", "Unable to post task result", e)
+            }
+        }
+        pendingFinishes[tag] = finish
+        main.postDelayed(finish, FINISH_DISPLAY_MS)
+    }
+
     private fun show(data: Map<*, *>) {
         val tag = data["tag"] as String
         val kind = data["display"] as String
@@ -237,7 +300,9 @@ class LiveNotifications(private val context: Context, messenger: BinaryMessenger
         val expires = (data["expires"] as Number).toLong()
         val ttl = expires * 1000 - System.currentTimeMillis()
         if (ttl <= 0) return
+        cancelFinish(tag)
         if (!waiting) manager.cancel(tag, REPLY_ENTRY)
+        if (active && kind != "done") manager.cancel(tag, FINISHED_ENTRY)
         val channelId = when {
             kind == "message" -> when (data["priority"]) {
                 "urgent" -> "wingbell_urgent"
@@ -326,6 +391,10 @@ class LiveNotifications(private val context: Context, messenger: BinaryMessenger
                 notice.addAction(action.build())
             }
         }
-        manager.notify(tag, if (waiting) REPLY_ENTRY else ENTRY, notice.build())
+        if (kind == "done") {
+            finishTask(tag, text, expires * 1000, notice)
+        } else {
+            manager.notify(tag, if (waiting) REPLY_ENTRY else ENTRY, notice.build())
+        }
     }
 }

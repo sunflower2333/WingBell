@@ -170,7 +170,7 @@ func (b *Bell) configureAdmin(token string) error {
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO users(id,name,created)
- SELECT id,name||' · '||id,unixepoch() FROM devices WHERE id IN(SELECT device FROM admin_devices WHERE verifier<>?)`, b.adminDigest); err != nil {
+ SELECT id,'User · '||id,unixepoch() FROM devices WHERE id IN(SELECT device FROM admin_devices WHERE verifier<>?)`, b.adminDigest); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE devices SET user_id=id WHERE id IN(SELECT device FROM admin_devices WHERE verifier<>?)", b.adminDigest); err != nil {

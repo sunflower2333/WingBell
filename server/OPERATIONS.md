@@ -119,7 +119,11 @@ docker compose exec wingbell /wingbell pair https://push.example.com --admin
 
 In **设置 → 配对设备**, scan the QR or enter the full URL and code manually. Verify the address before confirming. Each code expires after ten minutes and can be used once. A new administrator code invalidates previous unused administrator codes. Existing paired devices and MCP keys remain valid.
 
-To remove a lost device, list devices first. Replace `DEVICE_ID` with the ID you intend to revoke.
+Under **设置 → 我的设备**, every user can see their pairing count, identify the current device, and revoke another device. Each entry has a random pairing ID and a creation time. Pairings created before the migration have an unknown date. Optional labels are local to the viewing installation. The count includes every valid pairing, even after an uninstall or an offline local disconnect. No hardware identifier or presence tracking is required.
+
+In **设置 → 用户管理**, select a user to remove an old pairing or choose **替换设备**. Share the replacement QR only with that user. It expires in ten minutes. Successful redemption atomically revokes the original pairing and issues a new ID, keeping the count unchanged. Reissuing, cancelling or allowing a code to expire leaves the original pairing intact. Removing the target cancels its replacement code. For a lost device, revoke it immediately and issue a normal invitation later.
+
+To revoke a device from the command line, list devices first. Replace `DEVICE_ID` with the ID you intend to revoke.
 
 ```bash
 docker compose exec wingbell /wingbell devices
@@ -139,7 +143,11 @@ For a standalone installation, run the appropriate command in a second terminal 
 
 Administrators can create users under **设置 → 用户管理**. Select a user and tap **添加配对码** to generate a one-use invitation. The app renders the QR locally with the full paired URL (including any path prefix) and a code. Send a screenshot privately to the intended user. Each code expires after ten minutes. Administrators can reopen or revoke an unused code from the same user's page. Issue a separate code for each additional device. Deleting a user invalidates that user's codes, keys and device access. It cannot erase local history on a phone.
 
-Every paired user, including the administrator, manages personal keys under **设置 → MCP 密钥管理**. Save the one-time secret as `WINGBELL_API_KEY` in the agent environment. For the example base URL, connect to `https://push.example.com/mcp` with `Authorization: Bearer <client-key>`. Revocation blocks subsequent requests. A key targets its own user's devices, including when no device ID is specified. The server derives the user from the paired device credential on `/v1/keys`. Only administrators may access `/v1/admin/users` and the nested invitation endpoints. The legacy `/v1/admin/keys` alias is limited to the administrator's own keys. Codes from `wingbell pair` without `--admin` and the legacy `/v1/admin/codes` endpoint create a separate ordinary account on redemption.
+Every paired user, including the administrator, manages personal keys under **设置 → MCP 密钥管理**. Save the one-time secret as `WINGBELL_API_KEY` in the agent environment. For the example base URL, connect to `https://push.example.com/mcp` with `Authorization: Bearer <client-key>`. Revocation blocks subsequent requests. The server derives the user from the paired device credential on `/v1/keys`. Only administrators may access `/v1/admin/users` and the nested invitation endpoints. The legacy `/v1/admin/keys` alias is limited to the administrator's own keys. Codes from `wingbell pair` without `--admin` and the legacy `/v1/admin/codes` endpoint create a separate ordinary account on redemption.
+
+**Agent API migration.** Send once to the key owner's account. WingBell distributes each event to all current pairings. Refresh cached MCP tools after updating. Remove calls to `list_devices` and `GET /v1/devices`. Requests containing `device_id` are rejected to prevent accidental broadcasts. Both `get_delivery_status` and `GET /v1/messages/{id}` return a single object with `state`, optional `reply` and any distinct `additional_replies`. A read receipt means the message was opened or answered at least once. Device IDs, counts and provider routes remain internal.
+
+Unpairing removes the device's delivery rows and replies. The message retains its highest confirmed receipt until it is purged, even if the only reader unpairs.
 
 All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.
 
@@ -251,19 +259,21 @@ For a local source build, run `docker buildx build --load -t wingbell:local .` i
 
 For an active task, send `display: alert` with its `task_id` to request a promoted status and a banner. A one-time alert without a task ID uses the regular notification channel. End the ongoing task with `display: done`. System settings and the device determine banner visibility.
 
+On Android 16 and later, a promoted task shows **任务已结束** for up to three seconds before its regular result notification appears. If no promoted card is active, the result appears immediately. A new update for the same task replaces the closing card and cancels the delayed result. The inbox and delivery receipt update without waiting for this transition.
+
 For `display: question`, expand the conversation in the Android notification shade. Tap Reply to type a response in the notification itself, or tap one of up to two optional reply buttons to submit that answer. The buttons are hidden when notification previews are private. Tapping the notification body selects the matching conversation and opens its inline reply bar. For a blocking task, Android can also show an ongoing status independently of the reply controls. The app clears both notices on completion.
 
 Use `channel` as a session name. Sessions and their messages are ordered newest first. The phone can remove an item locally without resetting its sync cursor or deleting another device's history. Swipe from the left edge to switch sessions. Search applies to the current session. Long-press a session in the drawer to delete its local messages, with a short undo window.
 
 The Android client starts a foreground service automatically for paired devices. A low-importance notification identifies the background receiver. It shares one WebSocket and inbox cursor with the app, reconnects after network loss and fetches missed messages. Unpairing or device revocation stops the receiver. Android 16 and later may promote a live task to the status bar. Banners and inline replies use a separate high-importance channel. The app queues replies locally while offline.
 
-The service notification shows connection status and counts for the current device's local inbox. A question counts as pending even after it is read, until it is answered, removed, or expires. Expand the notification for two actions. **exit** closes the app and stops background delivery until you reopen it. **acquire wake lock** keeps the CPU awake while the screen can turn off, increasing battery use. This is off by default. Tap **release wake lock** to turn it off. Stopping the service also releases it.
+The service notification shows connection status and counts for the current device's local inbox. A question counts as pending even after it is read, until it is answered, removed, or expires. Expand the notification and tap **exit** to close the app and stop background delivery until you reopen it.
 
-On Android, **acquire wake lock** also asks the system for a battery optimization exemption if WingBell does not have one. The prompt only appears after an explicit tap. Declining the exemption leaves the requested CPU lock active. **release wake lock** releases the CPU lock without changing the system's exemption setting.
+On first launch, Android users can tap **去设置** to open WingBell's app details and allow background activity, or **暂不设置** to continue pairing. The reminder appears once. WingBell does not change system settings automatically.
 
 Allow notifications, then use **设置 → 消息与通知 → 忽略电池优化** to open the system battery optimization list if delivery is delayed. The user chooses whether to exempt WingBell. Force stopping the app, vendor power management and Doze can interrupt delivery. Reopen the app after a force stop or device reboot.
 
-On the tested ColorOS device, smart optimization froze the receiver even with the service notification visible. If messages arrive only after reopening WingBell, long-press **羽铃** and select **应用详情 → 耗电管理 → 完全允许后台行为**. This per-app setting may increase battery use.
+On the tested ColorOS device, smart optimization froze the receiver despite the foreground service and the Android battery optimization exemption. If task progress stalls until you reopen WingBell, long-press **羽铃** and select **应用详情 → 耗电管理 → 完全允许后台行为**. This per-app setting may increase battery use.
 
 ## Push channels
 

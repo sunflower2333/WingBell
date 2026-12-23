@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS grant_info(
 INSERT OR IGNORE INTO grant_info(digest,id,name,verifier)
  SELECT hash,lower(hex(randomblob(16))),'CLI','' FROM grants;
 CREATE TABLE IF NOT EXISTS devices(
- id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT UNIQUE NOT NULL, platform TEXT NOT NULL,
+ id TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
  tokens TEXT NOT NULL DEFAULT '{}', private INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS admin_devices(
  device TEXT PRIMARY KEY REFERENCES devices ON DELETE CASCADE, verifier TEXT NOT NULL);
@@ -62,6 +62,10 @@ func Open(file string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = migrateDevices(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -76,12 +80,13 @@ func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) 
 func now() int64           { return time.Now().Unix() }
 
 type grantInfo struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Expires int64  `json:"expires"`
-	Admin   bool   `json:"admin"`
-	Code    string `json:"code,omitempty"`
-	QR      []byte `json:"qr,omitempty"`
+	Replaces string `json:"replaces_device,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Expires  int64  `json:"expires"`
+	Admin    bool   `json:"admin"`
+	Code     string `json:"code,omitempty"`
+	QR       []byte `json:"qr,omitempty"`
 }
 
 func issueGrant(db *sql.DB, name, verifier string) (grantInfo, error) {
@@ -100,7 +105,20 @@ func saveGrant(db *sql.DB, grant grantInfo, verifier string, user any) (grantInf
 		}
 	}
 	digest := hash(grant.Code)
-	if _, err = tx.Exec("INSERT INTO grants(hash,expires,user_id) VALUES(?,?,?)", digest, grant.Expires, user); err != nil {
+	if grant.Replaces != "" {
+		// Reissuing a replacement invalidates only the previous code for this device.
+		if _, err = tx.Exec("DELETE FROM grants WHERE user_id=? AND replaces_device=?", user, grant.Replaces); err != nil {
+			return grantInfo{}, err
+		}
+		res, err := tx.Exec(`INSERT INTO grants(hash,expires,user_id,replaces_device)
+ SELECT ?,?,user_id,id FROM devices WHERE id=? AND user_id=? AND user_id<>?`, digest, grant.Expires, grant.Replaces, user, ownerID)
+		if err != nil {
+			return grantInfo{}, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return grantInfo{}, sql.ErrNoRows
+		}
+	} else if _, err = tx.Exec("INSERT INTO grants(hash,expires,user_id) VALUES(?,?,?)", digest, grant.Expires, user); err != nil {
 		return grantInfo{}, err
 	}
 	if _, err = tx.Exec("INSERT INTO grant_info(digest,id,name,verifier) VALUES(?,?,?,?)", digest, grant.ID, grant.Name, verifier); err != nil {
@@ -147,7 +165,8 @@ type Session struct {
 
 func (b *Bell) pair(p Pair) (Session, error) {
 	var out Session
-	if strings.TrimSpace(p.Name) == "" || len(p.Name) > 96 || (p.Platform != "android" && p.Platform != "ios") {
+	// Older clients include these fields. Never persist device names or platforms.
+	if len(p.Name) > 96 || (p.Platform != "" && p.Platform != "android" && p.Platform != "ios") {
 		return out, errors.New("invalid device")
 	}
 	tx, err := b.db.Begin()
@@ -156,8 +175,9 @@ func (b *Bell) pair(p Pair) (Session, error) {
 	}
 	defer tx.Rollback()
 	digest := hash(p.Code)
-	var verifier, user, name string
-	if err := tx.QueryRow("SELECT i.verifier,coalesce(g.user_id,''),i.name FROM grant_info i JOIN grants g ON g.hash=i.digest WHERE i.digest=?", digest).Scan(&verifier, &user, &name); err != nil {
+	var verifier, user, name, replaced string
+	if err := tx.QueryRow(`SELECT i.verifier,coalesce(g.user_id,''),i.name,coalesce(g.replaces_device,'')
+ FROM grant_info i JOIN grants g ON g.hash=i.digest WHERE i.digest=?`, digest).Scan(&verifier, &user, &name, &replaced); err != nil {
 		return out, errors.New("invalid pairing code")
 	}
 	admin := verifier != ""
@@ -177,15 +197,28 @@ func (b *Bell) pair(p Pair) (Session, error) {
 		// Codes issued by an older client or the CLI enroll a new ordinary user.
 		user = random(16)
 		if name == "CLI" {
-			name = strings.TrimSpace(p.Name)
+			name = "User"
 		}
 		if _, err = tx.Exec("INSERT INTO users(id,name,created) VALUES(?,?,?)", user, name+" · "+user[:8], now()); err != nil {
 			return out, err
 		}
 	}
 	out = Session{UserID: user, ID: random(8), Token: random(32), Admin: admin}
-	if _, err = tx.Exec("INSERT INTO devices(id,name,hash,platform,user_id) VALUES(?,?,?,?,?)", out.ID, p.Name, hash(out.Token), p.Platform, user); err != nil {
+	insert := "INSERT INTO devices(id,hash,user_id,created_at) VALUES(?,?,?,?)"
+	if b.legacyDeviceColumns {
+		insert = "INSERT INTO devices(id,hash,user_id,created_at,name,platform) VALUES(?,?,?,?,'','')"
+	}
+	if _, err = tx.Exec(insert, out.ID, hash(out.Token), user, now()); err != nil {
 		return Session{}, err
+	}
+	if replaced != "" {
+		res, err = tx.Exec("DELETE FROM devices WHERE id=? AND user_id=? AND user_id<>?", replaced, user, ownerID)
+		if err != nil {
+			return Session{}, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return Session{}, errors.New("invalid replacement")
+		}
 	}
 	if admin {
 		if b.adminDigest == "" {
@@ -195,7 +228,13 @@ func (b *Bell) pair(p Pair) (Session, error) {
 			return Session{}, err
 		}
 	}
-	return out, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return Session{}, err
+	}
+	if replaced != "" {
+		b.disconnect(replaced)
+	}
+	return out, nil
 }
 
 type Send struct {
@@ -207,7 +246,6 @@ type Send struct {
 	Body     string   `json:"body" jsonschema:"Markdown body without secrets"`
 	Channel  string   `json:"channel,omitempty" jsonschema:"Session name. Reuse for all messages in this conversation."`
 	Priority string   `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
-	Device   string   `json:"device_id,omitempty" jsonschema:"One paired device ID. Omit for all devices belonging to this user."`
 	Nonce    string   `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
 	TTL      int64    `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
 }
@@ -222,27 +260,25 @@ type Receipt struct {
 	Duplicate bool  `json:"duplicate"`
 }
 type Device struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Platform string `json:"platform"`
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"created_at"`
 }
-type Delivery struct {
-	Device string `json:"device_id"`
-	State  string `json:"state"`
-	Route  string `json:"route"`
-	Reply  string `json:"reply,omitempty"`
+type DeliveryStatus struct {
+	State             string   `json:"state"`
+	Reply             string   `json:"reply,omitempty"`
+	AdditionalReplies []string `json:"additional_replies,omitempty" jsonschema:"Other distinct answers in submission order."`
 }
 
 func (b *Bell) devices(user string) ([]Device, error) {
 	out := []Device{}
-	rows, err := b.db.Query("SELECT id,name,platform FROM devices WHERE user_id=? ORDER BY name,id", user)
+	rows, err := b.db.Query("SELECT id,created_at FROM devices WHERE user_id=? ORDER BY created_at DESC,rowid DESC", user)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var d Device
-		if err = rows.Scan(&d.ID, &d.Name, &d.Platform); err != nil {
+		if err = rows.Scan(&d.ID, &d.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -329,21 +365,21 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 		return out, err
 	}
 	res, err = tx.Exec(`INSERT INTO deliveries(msg,device,state,due)
- SELECT ?,id,'queued',? FROM devices WHERE user_id=? AND (?='' OR id=?)`, out.ID, stamp+4, user, s.Device, s.Device)
+ SELECT ?,id,'queued',? FROM devices WHERE user_id=?`, out.ID, stamp+4, user)
 	if err != nil {
 		return out, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return Receipt{}, errors.New("no matching paired device")
+		return Receipt{}, errors.New("inbox unavailable")
 	}
 	if s.Task != "" {
 		// Replace only snapshots of this task addressed to the same devices.
 		_, err = tx.Exec(`UPDATE deliveries SET state='superseded'
- WHERE state NOT IN ('read','received','superseded') AND (?='' OR device=?)
+ WHERE state NOT IN ('read','received','superseded') AND device IN (SELECT id FROM devices WHERE user_id=?)
  AND msg IN (SELECT id FROM messages WHERE agent=? AND id<? AND expires>?
  AND json_extract(spec,'$.display') IN ('live','question','alert') AND json_extract(spec,'$.task_id')=?
  AND json_extract(spec,'$.channel')=?)`,
-			s.Device, s.Device, agent, out.ID, stamp, s.Task, s.Channel)
+			user, agent, out.ID, stamp, s.Task, s.Channel)
 		if err != nil {
 			return Receipt{}, err
 		}
@@ -351,7 +387,7 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, err
 	}
-	b.signal(user, s.Device)
+	b.signal(user)
 	return out, nil
 }
 
@@ -373,7 +409,6 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 			return nil, err
 		}
 		m.Nonce = ""
-		m.Device = ""
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -404,25 +439,48 @@ func (b *Bell) answer(device string, id int64, text string) (bool, error) {
 	return true, tx.Commit()
 }
 
-func (b *Bell) status(agent string, id int64) ([]Delivery, error) {
-	rows, err := b.db.Query(`SELECT d.device,CASE WHEN m.expires<=? AND d.state NOT IN ('read','received') THEN 'expired' ELSE d.state END,d.route,
+// Return a single account-level receipt. Keep device IDs, provider routes and
+// fan-out counts private, even when devices are at different delivery stages.
+func (b *Bell) status(agent string, id int64) (DeliveryStatus, error) {
+	var out DeliveryStatus
+	stamp := now()
+	rows, err := b.db.Query(`SELECT coalesce(m.confirmed,''),
+ CASE WHEN m.expires<=? AND d.state NOT IN ('read','received') THEN 'expired' ELSE coalesce(d.state,'') END,
  CASE WHEN m.expires>? THEN coalesce(r.text,'') ELSE '' END
- FROM deliveries d JOIN messages m ON m.id=d.msg LEFT JOIN replies r ON r.msg=d.msg AND r.device=d.device
- WHERE m.agent=? AND d.msg=? ORDER BY d.device`, now(), now(), agent, id)
+ FROM messages m LEFT JOIN deliveries d ON m.id=d.msg LEFT JOIN replies r ON r.msg=d.msg AND r.device=d.device
+ WHERE m.agent=? AND m.id=? ORDER BY r.rowid`, stamp, stamp, agent, id)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer rows.Close()
-	out := []Delivery{}
+	rank := map[string]int{"expired": 1, "superseded": 2, "failed": 3, "rejected": 4, "unknown": 5, "sync_only": 6, "queued": 7, "accepted": 8, "received": 9, "read": 10}
+	seen := make(map[string]bool)
 	for rows.Next() {
-		var d Delivery
-		if err = rows.Scan(&d.Device, &d.State, &d.Route, &d.Reply); err != nil {
-			return nil, err
+		var confirmed, state, answer string
+		if err = rows.Scan(&confirmed, &state, &answer); err != nil {
+			return DeliveryStatus{}, err
 		}
-		out = append(out, d)
+		if rank[confirmed] > rank[state] {
+			state = confirmed
+		}
+		if out.State == "" || rank[state] > rank[out.State] {
+			out.State = state
+		}
+		if answer == "" || seen[answer] {
+			continue
+		}
+		seen[answer] = true
+		if out.Reply == "" {
+			out.Reply = answer
+		} else {
+			out.AdditionalReplies = append(out.AdditionalReplies, answer)
+		}
 	}
-	if len(out) == 0 {
-		return nil, errors.New("unknown message")
+	if err = rows.Err(); err != nil {
+		return DeliveryStatus{}, err
 	}
-	return out, rows.Err()
+	if out.State == "" {
+		return DeliveryStatus{}, errors.New("unknown message")
+	}
+	return out, nil
 }

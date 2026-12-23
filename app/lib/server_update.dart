@@ -128,10 +128,7 @@ class _ServerUpdateState extends State<ServerUpdate> {
                           size: 34,
                         ),
                         const SizedBox(height: 18),
-                        Text(
-                          '羽铃服务端',
-                          style: theme.textTheme.titleLarge,
-                        ),
+                        Text('羽铃服务端', style: theme.textTheme.titleLarge),
                         const SizedBox(height: 10),
                         Text(
                           '当前版本  ${info['current'] ?? '—'}    ${info['arch'] ?? ''}',

@@ -3,8 +3,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -13,6 +11,7 @@
         android:label="羽铃"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_wingbell"/>
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="wingbell_normal"/>
         <meta-data android:name="com.huawei.hms.client.appid" android:value="appid=${HUAWEI_APP_ID}"/>
         <meta-data android:name="com.hihonor.push.app_id" android:value="${HONOR_APP_ID}" tools:replace="android:value"/>
@@ -20,12 +19,6 @@
         <meta-data android:name="api_key" android:value="${VIVO_APP_KEY}" tools:replace="android:value"/>
         <receiver android:name="life.kancy.wingbell.ReplyReceiver" android:exported="false" />
         <receiver android:name=".InboxActionReceiver" android:exported="false" />
-        <activity
-            android:name=".WakeLockActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".InboxService"
             android:exported="false"
             android:stopWithTask="false"

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func TestLiveTaskAndPrivateReply(t *testing.T) {
 	d := f.ownerPhone()
 	other := f.phone()
 	send := func(display, task string, progress int) int64 {
-		msg := Send{Title: "Build", Body: "Building", Display: display, Task: task, Device: d.ID, Progress: progress}
+		msg := Send{Title: "Build", Body: "Building", Display: display, Task: task, Progress: progress}
 		if display == "question" {
 			msg.Choices = []string{"Unit tests", "All tests"}
 		}
@@ -174,9 +175,14 @@ func TestMCPToInbox(t *testing.T) {
 	}
 	rpc("initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}`)
 	tools := rpc("tools/list", "{}")
-	for _, name := range []string{"send_message", "list_devices", "get_delivery_status"} {
+	for _, name := range []string{"send_message", "get_delivery_status"} {
 		if !strings.Contains(tools, name) {
 			t.Fatal(tools)
+		}
+	}
+	for _, hidden := range []string{"list_devices", "device_id", "deliveries", "route", "created_at"} {
+		if strings.Contains(tools, hidden) {
+			t.Fatalf("unexpected MCP field %s: %s", hidden, tools)
 		}
 	}
 	payload := `{"name":"send_message","arguments":{"title":"ready","body":"**sample**","idempotency_key":"event-42"}}`
@@ -203,6 +209,77 @@ func TestMCPToInbox(t *testing.T) {
 	f.call("DELETE", "/v1/device", d.Token, "", 204)
 	f.call("GET", "/v1/messages", d.Token, "", 401)
 }
+func TestAccountReceiptDoesNotEnumerateDevices(t *testing.T) {
+	f := setup(t)
+	a, b, c := f.ownerPhone(), f.ownerPhone(), f.ownerPhone()
+	foreign := f.phone()
+	receipt := f.call("POST", "/v1/messages", first, `{"title":"Check","body":"Continue?","display":"question"}`, 202)
+	if strings.TrimSpace(receipt) != `{"id":1,"duplicate":false}` {
+		t.Fatal(receipt)
+	}
+	for _, s := range []Session{a, b, c, foreign} {
+		raw := f.call("GET", "/v1/messages", s.Token, "", 200)
+		if strings.Contains(raw, "Continue?") != (s.UserID == ownerID) {
+			t.Fatal(raw)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		raw := f.call("POST", "/mcp", first, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_delivery_status","arguments":{"id":1}}}`, 200)
+		var result struct {
+			Result struct {
+				Status map[string]any `json:"structuredContent"`
+			} `json:"result"`
+		}
+		var expected map[string]any
+		if json.Unmarshal([]byte(want), &expected) != nil || json.Unmarshal([]byte(raw), &result) != nil || !reflect.DeepEqual(result.Result.Status, expected) {
+			t.Fatal(raw)
+		}
+		for _, hidden := range []string{a.ID, b.ID, c.ID, "device_id", "route", "deliveries"} {
+			if strings.Contains(raw, hidden) {
+				t.Fatal(raw)
+			}
+		}
+	}
+	check(`{"state":"queued"}`)
+	f.call("POST", "/v1/ack", b.Token, `{"ids":[1],"state":"received"}`, 204)
+	check(`{"state":"received"}`)
+	for _, s := range []Session{a, b} {
+		f.call("POST", "/v1/reply", s.Token, `{"id":1,"text":"Yes"}`, 204)
+	}
+	check(`{"state":"read","reply":"Yes"}`)
+	f.call("POST", "/v1/reply", c.Token, `{"id":1,"text":"Wait"}`, 204)
+	check(`{"state":"read","reply":"Yes","additional_replies":["Wait"]}`)
+}
+
+func TestInboxReceiptSurvivesUnpair(t *testing.T) {
+	f := setup(t)
+	a, b, c := f.ownerPhone(), f.ownerPhone(), f.ownerPhone()
+	f.call("POST", "/v1/messages", first, `{"title":"A","body":"B"}`, 202)
+	check := func(want string) {
+		t.Helper()
+		raw := f.call("GET", "/v1/messages/1", first, "", 200)
+		if strings.TrimSpace(raw) != `{"state":"`+want+`"}` {
+			t.Fatal(raw)
+		}
+		f.call("GET", "/v1/messages/1", second, "", 404)
+	}
+	f.call("POST", "/v1/ack", a.Token, `{"ids":[1],"state":"received"}`, 204)
+	f.call("DELETE", "/v1/device", a.Token, "", 204)
+	check("received")
+	f.call("POST", "/v1/ack", b.Token, `{"ids":[1],"state":"read"}`, 204)
+	check("read")
+	f.call("DELETE", mine+"/"+b.ID, c.Token, "", 204)
+	check("read")
+	f.call("POST", "/v1/ack", c.Token, `{"ids":[1],"state":"received"}`, 204)
+	f.call("DELETE", "/v1/device", c.Token, "", 204)
+	check("read")
+	if _, err := f.b.db.Exec("DELETE FROM messages WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	f.call("GET", "/v1/messages/1", first, "", 404)
+}
+
 func TestProviderFallbackAndPrivacy(t *testing.T) {
 	for _, result := range []Result{Accepted, Rejected, Uncertain, Retry} {
 		f := setup(t)
@@ -222,7 +299,7 @@ func TestProviderFallbackAndPrivacy(t *testing.T) {
 			}
 		}
 		f.call("PUT", "/v1/device", d.Token, `{"tokens":{"xiaomi":"primary","fcm":"secondary"}}`, 200)
-		input := Send{Title: "secret", Body: "private", Device: d.ID, Nonce: "fixed"}
+		input := Send{Title: "secret", Body: "private", Nonce: "fixed"}
 		receipt, e := f.b.send(ownerID, "alpha", input)
 		if e != nil {
 			t.Fatal(e)
@@ -249,7 +326,7 @@ func TestProviderFallbackAndPrivacy(t *testing.T) {
 		}
 		status, _ := f.b.status("alpha", receipt.ID)
 		expected := map[Result]string{Accepted: "accepted", Rejected: "accepted", Retry: "queued", Uncertain: "unknown"}
-		if status[0].State != expected[result] {
+		if status.State != expected[result] {
 			t.Fatal(status)
 		}
 	}

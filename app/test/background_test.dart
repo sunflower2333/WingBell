@@ -37,6 +37,7 @@ class _Api extends Api {
   final messages = <Json>[];
   final received = <int>[];
   bool revoked = false;
+  int failures = 0;
 
   @override
   Future<WebSocket> openLive() async {
@@ -50,6 +51,10 @@ class _Api extends Api {
     if (revoked) throw ApiError(401);
     if (method == 'POST' && path == '/v1/reply') return null;
     if (method == 'GET' && path.startsWith('/v1/messages?after=')) {
+      if (failures > 0) {
+        failures--;
+        throw ApiError(503);
+      }
       // Include overlapping pages to exercise the client's cursor guard.
       return List<Json>.of(messages);
     }
@@ -68,6 +73,67 @@ class _Box extends Inbox {
 }
 
 void main() {
+  testWidgets('Live progress catches up without another socket event', (
+    tester,
+  ) async {
+    final api = _Api();
+    final box = _Box(api);
+    try {
+      final task = <String, dynamic>{
+        'channel': 'Deploy',
+        'task_id': 'publish',
+        'expires': now + 900,
+      };
+      api.messages.add({...task, 'id': 1, 'display': 'live', 'progress': 50});
+      box.start(foreground: false);
+      await tester.pump();
+      api.messages.add({...task, 'id': 2, 'display': 'done'});
+      await tester.pump(const Duration(minutes: 1));
+      expect(box.items.single['display'], 'done');
+      expect(api.received, [1, 2]);
+      // A quiet inbox no longer needs the extra background fetch.
+      api.messages.add({'id': 3, 'expires': now + 900});
+      await tester.pump(const Duration(minutes: 1));
+      expect(api.received, [1, 2]);
+      api.sockets.single.events.add('sync');
+      await tester.pump();
+      expect(api.received, [1, 2, 3]);
+    } finally {
+      box.dispose();
+    }
+  });
+
+  testWidgets(
+    'A missed task completion recovers while the socket stays connected',
+    (tester) async {
+      final api = _Api();
+      final box = _Box(api);
+      try {
+        final task = <String, dynamic>{
+          'channel': 'Build',
+          'task_id': 'compile',
+          'expires': now + 900,
+        };
+        api.messages.add({...task, 'id': 1, 'display': 'live', 'progress': 25});
+        box.start(foreground: false);
+        await tester.pump();
+        expect(api.received, [1]);
+        api.messages.add({...task, 'id': 2, 'display': 'done'});
+        api.failures = 1;
+        api.sockets.single.events.add('sync');
+        await tester.pump();
+        expect(box.online, isTrue);
+        expect(box.items.single['display'], 'live');
+        await tester.pump(const Duration(seconds: 5));
+        expect(box.items.single['display'], 'done');
+        expect(api.received, [1, 2]);
+        expect(api.sockets, hasLength(1));
+      } finally {
+        box.dispose();
+      }
+    },
+  );
+
   testWidgets('Delivery counts track reading, replies, removal and exit', (
     tester,
   ) async {

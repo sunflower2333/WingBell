@@ -1,3 +1,4 @@
+/.wingbell-tools/
 *.db
 *.db-*
 .env

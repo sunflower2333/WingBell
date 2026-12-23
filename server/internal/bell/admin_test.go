@@ -67,7 +67,7 @@ func TestManageKeys(t *testing.T) {
 	stop := start()
 	admin = loginDevice(t, f)
 	f.call("GET", "/keys", "", "", 404)
-	f.call("GET", "/v1/devices", "", "", 401)
+	f.call("GET", "/v1/messages/1", "", "", 401)
 	f.call("POST", "/v1/admin/keys", admin.Token, `{"name":" "}`, 400)
 	f.call("POST", "/v1/admin/keys", admin.Token, `{"name":"Name","key":"fixed"}`, 400)
 	var created struct{ ID, Key string }
@@ -86,11 +86,13 @@ func TestManageKeys(t *testing.T) {
 	if strings.Contains(list, stored) || strings.Contains(list, created.Key) || !strings.Contains(list, "Work") {
 		t.Fatal("unsafe key list")
 	}
-	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}`
+	const call = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
 	check := func(code int) {
-		f.call("GET", "/v1/devices", created.Key, "", code)
+		if code == 401 {
+			f.call("GET", "/v1/messages/1", created.Key, "", 401)
+		}
 		raw := f.call("POST", "/mcp", created.Key, call, code)
-		if code == 200 && !strings.Contains(raw, "structuredContent") {
+		if code == 200 && !strings.Contains(raw, "send_message") {
 			t.Fatal("MCP missing result")
 		}
 	}
@@ -120,8 +122,8 @@ func TestLegacyRevocation(t *testing.T) {
 	}
 	admin := loginDevice(t, f)
 	f.call("DELETE", "/v1/admin/keys/env-"+hash(first)[:16], admin.Token, "", 204)
-	f.call("GET", "/v1/devices", first, "", 401)
-	f.call("GET", "/v1/devices", second, "", 200)
+	f.call("GET", "/v1/messages/1", first, "", 401)
+	f.call("GET", "/v1/messages/1", second, "", 404)
 	b, err := New(f.b.db, map[string]string{"alpha": first}, nil)
 	if err != nil || len(b.keys) != 0 {
 		t.Fatal("legacy key reactivated")
@@ -148,7 +150,7 @@ func TestAdminAccess(t *testing.T) {
 	f.call("DELETE", "/v1/admin/keys/x", ordinary.Token, "", 403)
 	admin := loginDevice(t, f)
 	f.call("GET", "/v1/admin/keys", admin.Token, "", 200)
-	f.call("GET", "/v1/devices", admin.Token, "", 401)
+	f.call("GET", "/v1/messages/1", admin.Token, "", 401)
 	f.call("GET", "/v1/messages", admin.Token, "", 200)
 	f.call("DELETE", "/v1/device", admin.Token, "", 204)
 	f.call("GET", "/v1/admin/keys", admin.Token, "", 401)

@@ -40,7 +40,7 @@ func migrateUsers(db *sql.DB) error {
  CREATE INDEX grants_user ON grants(user_id);
  UPDATE api_keys SET user_id='owner';
  UPDATE devices SET user_id='owner' WHERE id IN (SELECT device FROM admin_devices);
- INSERT INTO users SELECT id,name || ' · ' || id,unixepoch() FROM devices WHERE user_id IS NULL;
+ INSERT INTO users SELECT id,'User · ' || id,unixepoch() FROM devices WHERE user_id IS NULL;
  UPDATE devices SET user_id=id WHERE user_id IS NULL;`)
 	if err != nil {
 		return err
@@ -165,7 +165,11 @@ func (b *Bell) userCodes(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" {
 		id := random(16)
-		grant, err := saveGrant(b.db, grantInfo{ID: id, Name: name, Expires: now() + 600, Code: b.inviteCode(id)}, "", user)
+		grant, err := saveGrant(b.db, grantInfo{ID: id, Name: name, Expires: now() + 600, Code: b.inviteCode(id), Replaces: r.PathValue("device")}, "", user)
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(w, 404, "unknown device")
+			return
+		}
 		if err != nil {
 			fail(w, 500, "cannot create code")
 			return
@@ -173,7 +177,7 @@ func (b *Bell) userCodes(w http.ResponseWriter, r *http.Request) {
 		reply(w, 201, grant)
 		return
 	}
-	rows, err := b.db.QueryContext(r.Context(), `SELECT i.id,g.expires,g.hash FROM grants g JOIN grant_info i ON g.hash=i.digest
+	rows, err := b.db.QueryContext(r.Context(), `SELECT i.id,g.expires,g.hash,coalesce(g.replaces_device,'') FROM grants g JOIN grant_info i ON g.hash=i.digest
  WHERE g.user_id=? AND g.expires>? ORDER BY g.rowid DESC`, user, now())
 	if err != nil {
 		fail(w, 500, "cannot list codes")
@@ -184,7 +188,7 @@ func (b *Bell) userCodes(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var g grantInfo
 		var digest string
-		if rows.Scan(&g.ID, &g.Expires, &digest) != nil {
+		if rows.Scan(&g.ID, &g.Expires, &digest, &g.Replaces) != nil {
 			fail(w, 500, "cannot read code")
 			return
 		}

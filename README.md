@@ -6,8 +6,9 @@
 
 <p align="center">
   <strong>自托管的 AI 消息收件箱</strong><br />
-  Agent 通过 MCP 或 HTTP 发送消息，Android 和 iOS 客户端通过 WebSocket 实时同步。<br />
-  断线重连后自动补收消息，配置推送凭据后可使用厂商推送或 FCM。
+  Agent 通过 MCP 或 HTTP 发送一次，后端分发到该账号的所有已配对设备。<br />
+  任一设备收到或已读，Agent 就能查到一条账号回执，无法查看设备列表。<br />
+  Android 和 iOS 客户端通过 WebSocket 同步，断线重连后自动补收消息，支持厂商推送和 FCM。
 </p>
 
 <p align="center">

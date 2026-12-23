@@ -122,17 +122,22 @@ func run(args []string) error {
 		}
 		return bell.Revoke(db, args[1])
 	case "devices":
-		rows, err := db.Query("SELECT id,platform,name FROM devices")
+		rows, err := db.Query("SELECT id,created_at FROM devices ORDER BY created_at DESC")
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, p, name string
-			if err = rows.Scan(&id, &p, &name); err != nil {
+			var id string
+			var created int64
+			if err = rows.Scan(&id, &created); err != nil {
 				return err
 			}
-			fmt.Printf("%s  %s  %q\n", id, p, name)
+			when := "unknown"
+			if created > 0 {
+				when = time.Unix(created, 0).UTC().Format(time.RFC3339)
+			}
+			fmt.Printf("%s  %s\n", id, when)
 		}
 		return rows.Err()
 	case "serve", "serve-worker":

@@ -87,9 +87,13 @@ func TestUserIsolation(t *testing.T) {
 	}
 	f.call("DELETE", "/v1/admin/keys/"+ak.ID, admin.Token, "", 404)
 	const devicesRPC = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_devices","arguments":{}}}`
-	for _, data := range []string{f.call("GET", "/v1/devices", ak.Key, "", 200), f.call("POST", "/mcp", ak.Key, devicesRPC, 200)} {
-		if strings.Contains(data, bob.ID) || strings.Contains(data, admin.ID) || !strings.Contains(data, anna.ID) || !strings.Contains(data, secondPhone.ID) {
-			t.Fatal("device scope", data)
+	f.call("GET", "/v1/devices", ak.Key, "", 404)
+	f.call("GET", "/v1/me/devices", ak.Key, "", 401)
+	f.call("GET", a+"/devices", ak.Key, "", 401)
+	for _, rpc := range []string{devicesRPC, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"title":"Target","body":"private","device_id":"` + anna.ID + `"}}}`} {
+		data := f.call("POST", "/mcp", ak.Key, rpc, 200)
+		if !strings.Contains(data, `"error"`) && !strings.Contains(data, `"isError":true`) {
+			t.Fatal("obsolete device requests must be rejected", data)
 		}
 	}
 	f.call("POST", "/v1/messages", bk.Key, `{"title":"Denied","body":"bad","device_id":"`+anna.ID+`"}`, 400)
@@ -104,18 +108,24 @@ func TestUserIsolation(t *testing.T) {
 		}
 	}
 	f.call("GET", "/v1/messages/1", bk.Key, "", 404)
-	f.call("GET", "/v1/messages/1", ak.Key, "", 200)
+	if data := f.call("GET", "/v1/messages/1", ak.Key, "", 200); strings.TrimSpace(data) != `{"state":"queued"}` {
+		t.Fatal(data)
+	}
+	f.call("POST", "/v1/ack", secondPhone.Token, `{"ids":[1],"state":"read"}`, 204)
+	if data := f.call("GET", "/v1/messages/1", ak.Key, "", 200); strings.TrimSpace(data) != `{"state":"read"}` {
+		t.Fatal(data)
+	}
 	unused := issue(a)
 	f.call("DELETE", b+"/codes/"+unused.ID, admin.Token, "", 404)
 	f.call("DELETE", a, admin.Token, "", 204)
 	for _, s := range []Session{anna, secondPhone} {
 		f.call("GET", keys, s.Token, "", 401)
 	}
-	f.call("GET", "/v1/devices", ak.Key, "", 401)
+	f.call("GET", "/v1/messages/1", ak.Key, "", 401)
 	f.call("POST", "/v1/pair", "", payload(unused.Code), 403)
-	f.call("GET", "/v1/devices", bk.Key, "", 200)
+	f.call("GET", "/v1/messages/1", bk.Key, "", 404)
 	f.call("DELETE", keys+"/"+bk.ID, bob.Token, "", 204)
-	f.call("GET", "/v1/devices", bk.Key, "", 401)
+	f.call("GET", "/v1/messages/1", bk.Key, "", 401)
 	if strings.Contains(f.call("GET", users, admin.Token, "", 200), "Anna") {
 		t.Fatal("deleted user listed")
 	}
@@ -147,7 +157,10 @@ func TestLegacyUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer old.Close()
-	if _, err = old.Exec(schema); err != nil {
+	// Model the pre-user schema, including the two obsolete NOT NULL fields.
+	if _, err = old.Exec(`CREATE TABLE devices (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT UNIQUE NOT NULL, platform TEXT NOT NULL,
+ tokens TEXT NOT NULL DEFAULT '{}', private INTEGER NOT NULL DEFAULT 1);` + schema); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = old.Exec(`INSERT INTO devices(id,name,hash,platform) VALUES('a','A',?,'ios'),('b','B',?,'android')`, hash("devA"), hash("devB")); err != nil {
@@ -178,6 +191,9 @@ func TestLegacyUsers(t *testing.T) {
 			t.Fatal("legacy roles changed")
 		}
 		f := &fixture{t, b, srv}
+		if raw := f.call("GET", mine, "devB", "", 200); strings.TrimSpace(raw) != `[{"id":"b","created_at":0}]` {
+			t.Fatal("unexpected legacy metadata", raw)
+		}
 		if !strings.Contains(f.call("GET", "/v1/keys", "devA", "", 200), "Old") || strings.Contains(f.call("GET", "/v1/keys", "devB", "", 200), "Old") {
 			t.Fatal("migration leaked keys")
 		}
@@ -199,6 +215,11 @@ func TestLegacyUsers(t *testing.T) {
 			}
 			f.call("DELETE", url+"/"+pending.ID, "devA", "", 204)
 			f.call("POST", "/v1/pair", "", payload(pending.Code), 403)
+			next := f.redeem(f.invite(Session{Token: "devA"}, url))
+			var name, platform string
+			if err := db.QueryRow("SELECT name,platform FROM devices WHERE id=?", next.ID).Scan(&name, &platform); err != nil || name != "" || platform != "" {
+				t.Fatal("legacy insertion retained device metadata", err)
+			}
 		}
 		srv.Close()
 		db.Close()

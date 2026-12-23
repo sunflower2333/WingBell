@@ -1,6 +1,20 @@
+<!-- Feather bell with a heavier cord and larger sparkle for status-bar sizes. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M12,1.75a1.5,1.5 0,0 0,-1.5 1.5v0.65A6.5,6.5 0,0 0,5.5 10.2v3.5L3.4,17q-0.9,1.5 0.9,1.5h15.4q1.8,0 0.9,-1.5l-2.1,-3.3v-3.5A6.5,6.5 0,0 0,13.5 3.9v-0.65A1.5,1.5 0,0 0,12 1.75M9.3,20a2.8,2.8 0,0 0,5.4 0Z"/>
+    android:viewportWidth="896" android:viewportHeight="896">
+    <group android:translateX="-86" android:translateY="-35">
+        <group android:pivotX="530" android:pivotY="474" android:rotation="14"
+            android:translateX="10" android:translateY="36">
+            <path android:fillColor="#FFFFFF"
+                android:pathData="M501,124a29,29 0,0 1,58 0v95h-58Z" />
+            <path android:fillColor="#FFFFFF"
+                android:pathData="M268,453a262,262 0,0 1,524 0v18c0,62 -117,103 -262,103s-262,-41 -262,-103zm56,12c0,28 92,56 206,56s206,-28 206,-56 -92,-56 -206,-56 -206,28 -206,56Z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M504,390h52v254h-52z" />
+            <path android:fillColor="#FFFFFF" android:pathData="M470,528a60,60 0,1 0,120 0a60,60 0,1 0,-120 0Z" />
+            <path android:fillColor="#FFFFFF"
+                android:pathData="M530,598C487,620 432,644 401,711l54,-24C422,714 377,751 350,769l54,-5C345,802 288,814 247,809C322,875 434,854 497,804l-22,38C535,811 561,768 568,719l9,39C603,695 597,640 530,598ZM543,641Q505,815 317,826Q448,759 543,641Z" />
+        </group>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M801,76C816,159 833,176 906,196C833,215 816,232 801,316C786,232 769,215 696,196C769,176 786,159 801,76Z" />
+    </group>
 </vector>
