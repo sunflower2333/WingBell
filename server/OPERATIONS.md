@@ -173,7 +173,7 @@ For configuration changes alone, use `docker compose up -d --wait`. A plain `doc
 
 ### Release verification and rollback
 
-The Linux launcher supports amd64 and arm64. The worker queries the public GitHub releases API without a token. It accepts only a newer stable `vMAJOR.MINOR.PATCH` release of `sunflower2333/WingBell`. It verifies the archive size and SHA-256 against release metadata and extracts a single executable. Protect release tags and workflow edits since the updater trusts these GitHub permissions.
+The Linux launcher supports amd64 and arm64. The worker reads the redirect from `https://github.com/sunflower2333/WingBell/releases/latest` with a HEAD request. This avoids the shared anonymous REST API quota. The redirect must point to a stable `vMAJOR.MINOR.PATCH` tag of the same repository. For a newer version, the worker fetches that tag's `SHA256SUMS`. Installation checks the version again, limits the download to 64 MiB, verifies the response length and SHA-256, and extracts a single executable. Protect release tags and workflow edits since the updater trusts these GitHub permissions.
 
 The service user needs a private, writable, executable directory. The default is `.wingbell-updates` beside the database. Set `WINGBELL_UPDATE_DIR` to select a separate persistent directory. The launcher keeps the original binary. A candidate has 30 seconds to open SQLite and bind the API listener before the launcher activates it. If startup fails, the launcher retries with the previous worker. The app polls until the requested version responds. Reopen the update page after a connection loss to check the running version.
 

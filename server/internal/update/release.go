@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,7 +42,9 @@ func newer(tag, current string) bool {
 
 const RestartCode = 75
 const repo = "sunflower2333/WingBell"
-const latestURL = "https://api.github.com/repos/" + repo + "/releases/latest"
+const releasesURL = "https://github.com/" + repo + "/releases"
+const latestURL = releasesURL + "/latest"
+const manifestLimit = 64 << 10
 const limit = 64 << 20
 
 var stable = regexp.MustCompile("^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$")
@@ -82,8 +83,49 @@ func allowRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func (m *Manager) get(ctx context.Context, address string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+// Read the release tag from GitHub's first redirect, without using the
+// IP-limited REST API or following a redirect to an unrelated page.
+func (m *Manager) latest(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, latestURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "WingBell-updater")
+	client := *m.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusNotFound:
+		return "", noRelease
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return "", fmt.Errorf("release lookup HTTP %d", res.StatusCode)
+	}
+	location, err := res.Location()
+	if err != nil {
+		return "", err
+	}
+	if location.String() == releasesURL {
+		return "", noRelease
+	}
+	tag, ok := strings.CutPrefix(location.String(), releasesURL+"/tag/")
+	if !ok || !stable.MatchString(tag) {
+		return "", errors.New("invalid release redirect")
+	}
+	return tag, nil
+}
+
+func (m *Manager) download(ctx context.Context, tag, name string) (*http.Response, error) {
+	address := releasesURL + "/download/" + tag + "/" + name
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -94,50 +136,46 @@ func (m *Manager) get(ctx context.Context, address string) (*http.Response, erro
 	}
 	if res.StatusCode != 200 {
 		res.Body.Close()
-		if address == latestURL && res.StatusCode == 404 {
-			return nil, noRelease
-		}
 		return nil, fmt.Errorf("release HTTP %d", res.StatusCode)
 	}
 	return res, nil
 }
 
 type asset struct {
-	Name   string `json:"name"`
-	Digest string `json:"digest"`
-	Size   int64  `json:"size"`
-}
-type release struct {
-	Tag        string  `json:"tag_name"`
-	Draft      bool    `json:"draft"`
-	Prerelease bool    `json:"prerelease"`
-	Assets     []asset `json:"assets"`
+	name   string
+	digest string
 }
 
-func (m *Manager) latest(ctx context.Context) (string, asset, error) {
+// Pin both downloads to the tag the administrator sees. A newer release
+// appearing between requests must not change the selected archive.
+func (m *Manager) verifiedAsset(ctx context.Context, tag string) (asset, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	res, err := m.get(ctx, latestURL)
+	res, err := m.download(ctx, tag, "SHA256SUMS")
 	if err != nil {
-		return "", asset{}, err
+		return asset{}, err
 	}
 	defer res.Body.Close()
-	var r release
-	if err = json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&r); err != nil || r.Draft || r.Prerelease || !stable.MatchString(r.Tag) {
-		return "", asset{}, errors.New("invalid release")
+	body, err := io.ReadAll(io.LimitReader(res.Body, manifestLimit+1))
+	if err != nil || len(body) > manifestLimit {
+		return asset{}, errors.New("invalid release checksum file")
 	}
-	name := "wingbell-linux-" + runtime.GOARCH + ".tar.gz"
-	for _, a := range r.Assets {
-		if a.Name != name {
+	a := asset{name: "wingbell-linux-" + runtime.GOARCH + ".tar.gz"}
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != a.name {
 			continue
 		}
-		sum, err := hex.DecodeString(strings.TrimPrefix(a.Digest, "sha256:"))
-		if err != nil || len(sum) != sha256.Size || !strings.HasPrefix(a.Digest, "sha256:") || a.Size <= 0 || a.Size > limit {
-			break
+		sum, err := hex.DecodeString(fields[0])
+		if err != nil || len(sum) != sha256.Size || a.digest != "" {
+			return asset{}, errors.New("invalid or duplicate release checksum")
 		}
-		return r.Tag, a, nil
+		a.digest = hex.EncodeToString(sum)
 	}
-	return "", asset{}, errors.New("missing verified release asset")
+	if a.digest == "" {
+		return asset{}, errors.New("missing release checksum")
+	}
+	return a, nil
 }
 
 func (m *Manager) stage(tag string, a asset) error {
@@ -147,12 +185,14 @@ func (m *Manager) stage(tag string, a asset) error {
 	if err := checkDir(m.dir); err != nil {
 		return err
 	}
-	address := "https://github.com/" + repo + "/releases/download/" + url.PathEscape(tag) + "/" + a.Name
-	res, err := m.get(context.Background(), address)
+	res, err := m.download(context.Background(), tag, a.name)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
+	if res.ContentLength <= 0 || res.ContentLength > limit {
+		return errors.New("invalid release archive size")
+	}
 	f, err := os.CreateTemp(m.dir, "archive-*")
 	if err != nil {
 		return err
@@ -160,8 +200,8 @@ func (m *Manager) stage(tag string, a asset) error {
 	defer os.Remove(f.Name())
 	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, a.Size+1))
-	if err != nil || n != a.Size || "sha256:"+hex.EncodeToString(h.Sum(nil)) != a.Digest {
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, res.ContentLength+1))
+	if err != nil || n != res.ContentLength || hex.EncodeToString(h.Sum(nil)) != a.digest {
 		return errors.New("release verification failed")
 	}
 	if _, err = f.Seek(0, 0); err != nil {
@@ -241,7 +281,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m.status.State = "checking"
 	m.mu.Unlock()
-	tag, a, err := m.latest(r.Context())
+	tag, err := m.latest(r.Context())
 	if errors.Is(err, noRelease) {
 		respond(200, m.finish("no_release", ""))
 		return
@@ -254,13 +294,18 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(200, m.finish("current", tag))
 		return
 	}
-	if !install {
-		respond(200, m.finish("available", tag))
+	// Require the exact version the administrator saw. Never accept a URL.
+	if install && r.URL.Query().Get("version") != tag {
+		respond(409, m.finish("available", tag))
 		return
 	}
-	// Require the exact version the administrator saw. Never accept a URL.
-	if r.URL.Query().Get("version") != tag {
-		respond(409, m.finish("available", tag))
+	a, err := m.verifiedAsset(r.Context(), tag)
+	if err != nil {
+		respond(502, m.finish("failed", ""))
+		return
+	}
+	if !install {
+		respond(200, m.finish("available", tag))
 		return
 	}
 	respond(202, m.finish("downloading", tag))
