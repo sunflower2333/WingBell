@@ -1,0 +1,157 @@
+name: Build main and publish new versions
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'server/**'
+      - 'api/**'
+      - 'tools/*version.py'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: wingbell-publish-main
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      app: ${{ steps.plan.outputs.app }}
+      server: ${{ steps.plan.outputs.server }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        name: Compare the project version with published stable releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tools/test_version.py
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | python3 tools/version.py --plan | tee -a "$GITHUB_OUTPUT"
+
+  app:
+    needs: plan
+    if: needs.plan.outputs.app == 'true'
+    uses: ./.github/workflows/app.yml
+    with:
+      all_platforms: ${{ needs.plan.outputs.release == 'true' }}
+    secrets: inherit
+
+  server:
+    needs: plan
+    if: needs.plan.outputs.server == 'true'
+    uses: ./.github/workflows/mcp.yml
+
+  release:
+    needs: [plan, app, server]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: WingBell-*
+          path: packages
+      - name: Verify every package and publish the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for platform in Android iOS Linux; do
+            (cd "packages/WingBell-$platform" && sha256sum --check SHA256SUMS)
+          done
+          mkdir release
+          cp packages/WingBell-Android/WingBell.apk \
+             packages/WingBell-iOS/WingBell-ios-unsigned.zip \
+             packages/WingBell-Linux/wingbell-linux-{amd64,arm64}.tar.gz release/
+          cd release
+          sha256sum WingBell.apk WingBell-ios-unsigned.zip wingbell-linux-*.tar.gz > SHA256SUMS
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/stable"
+          python3 ../tools/version.py --plan < "$RUNNER_TEMP/stable" | grep -Fx 'release=true'
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-list -n 1 "refs/tags/$TAG")" = "$GITHUB_SHA"
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest --generate-notes \
+            --title "WingBell $TAG" \
+            --notes "Android test APK, unsigned iOS build and Linux server binaries. Back up SQLite before upgrading from a single-user server." \
+            WingBell.apk WingBell-ios-unsigned.zip wingbell-linux-amd64.tar.gz wingbell-linux-arm64.tar.gz SHA256SUMS
+
+  image:
+    needs: [plan, server, release]
+    if: >-
+      !cancelled() && needs.server.result == 'success' &&
+      (needs.plan.outputs.release != 'true' || needs.release.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: WingBell-Linux
+          path: artifacts
+      - name: Verify and unpack the tested Linux binaries
+        working-directory: artifacts
+        run: |
+          sha256sum --check SHA256SUMS
+          for arch in amd64 arm64; do
+            dest="../server/dist/$arch"
+            mkdir -p "$dest"
+            tar -xzf "wingbell-linux-$arch.tar.gz" -C "$dest" wingbell
+            test -x "$dest/wingbell"
+          done
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=raw,value=${{ needs.plan.outputs.tag }},enable=${{ needs.release.result == 'success' }}
+            type=raw,value=latest,enable=${{ needs.release.result == 'success' }}
+            type=sha
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./server
+          target: prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

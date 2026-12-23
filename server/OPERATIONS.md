@@ -227,7 +227,11 @@ Check the public health endpoint, device list and administrator access. For a st
 
 ## Publishing releases
 
-Push a stable tag on a tested commit, for example `git tag v0.2.0 && git push origin v0.2.0`. The [server workflow](../.github/workflows/mcp.yml) verifies the tag, tests the service and launcher, publishes both Linux archives with `SHA256SUMS`, then packages the verified binaries using the `prebuilt` Docker target. App builds run separately. Keep the source version in `internal/update/release.go` aligned with the release.
+From the repository root, run `python tools/version.py 0.1.2` for the next release. The command updates the Flutter version and build number, the Go source default and the OpenAPI version together. It accepts minor versions such as `0.2` and expands them to `0.2.0`. Commit these changes and push to `main`.
+
+The [publishing workflow](../.github/workflows/publish.yml) reads the numeric version from `app/pubspec.yaml`, excluding the internal build number. On a version above every published stable release, it runs both app builds and the server tests and builds against the same commit. After verifying all packages, it creates the Git tag and GitHub Release and publishes the corresponding multi-architecture image. The release contains the Android test APK, unsigned iOS application, both Linux archives and `SHA256SUMS`. The Android test signing key may differ across builders. Keep server credentials out of app settings.
+
+For ordinary pushes only the affected targets build. Repeating or lowering the version skips publication. A failed build can be retried from Actions on `main` without creating a tag. The next push touching a build path also retries an unpublished version.
 
 For a local source build, run `docker buildx build --load -t wingbell:local .` in `server/`.
 

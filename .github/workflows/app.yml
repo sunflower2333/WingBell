@@ -1,9 +1,14 @@
 name: Build App
 on:
   push:
-    branches: ['**']
+    branches-ignore: [main]
     paths: ['app/**', '.github/workflows/app.yml']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      all_platforms:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,7 +27,7 @@ jobs:
           android='{"platform":"Android","runner":"ubuntu-latest"}'
           ios='{"platform":"iOS","runner":"macos-15"}'
           targets="$android,$ios"
-          if [[ -n "$BEFORE" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          if [[ "${{ inputs.all_platforms }}" != "true" && -n "$BEFORE" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- app .github/workflows/app.yml)
             if [[ -n "$changed" ]] && ! grep -qv '^app/android/' <<< "$changed"; then targets="$android"; fi
             if [[ -n "$changed" ]] && ! grep -qv '^app/ios/' <<< "$changed"; then targets="$ios"; fi

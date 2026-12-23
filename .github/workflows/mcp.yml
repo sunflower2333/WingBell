@@ -1,10 +1,10 @@
 name: Build MCP and server
 on:
   push:
-    branches: ['**']
-    tags: ['v*']
-    paths: ['server/**', 'api/**', '.github/workflows/mcp.yml']
+    branches-ignore: [main]
+    paths: ['app/pubspec.yaml', 'tools/version.py', 'server/**', 'api/**', '.github/workflows/mcp.yml']
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -25,25 +25,20 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Verify and test
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
-          fi
           go mod verify
           go vet ./...
           go test -race ./...
       - name: Cross-compile Linux binaries
         run: |
           mkdir -p dist
-          flags="-s -w"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            flags="$flags -X github.com/sunflower2333/WingBell/server/internal/update.Version=$GITHUB_REF_NAME"
-          fi
+          version=$(python3 ../tools/version.py)
+          flags="-s -w -X github.com/sunflower2333/WingBell/server/internal/update.Version=$version"
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="$flags" -o dist/wingbell ./cmd/wingbell
-            if [[ "$arch" == amd64 && "$GITHUB_REF_TYPE" == tag ]]; then
-              test "$(dist/wingbell version)" = "$GITHUB_REF_NAME"
+            if [[ "$arch" == amd64 ]]; then
+              test "$(dist/wingbell version)" = "$version"
+              bash test/launcher.sh dist/wingbell
             fi
-            if [[ "$arch" == amd64 ]]; then bash test/launcher.sh dist/wingbell; fi
             tar czf "dist/wingbell-linux-$arch.tar.gz" -C dist wingbell
           done
           cd dist && sha256sum *.tar.gz > SHA256SUMS
@@ -55,78 +50,3 @@ jobs:
             server/dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: server
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: WingBell-Linux
-      - name: Publish stable server release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            --title "WingBell Server $GITHUB_REF_NAME" \
-            wingbell-linux-amd64.tar.gz wingbell-linux-arm64.tar.gz SHA256SUMS
-  image:
-    needs: [server, release]
-    # The release job is skipped on main. Only a successful release can move latest.
-    if: >-
-      !cancelled() && needs.server.result == 'success' &&
-      (github.ref == 'refs/heads/main' || needs.release.result == 'success')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: WingBell-Linux
-          path: artifacts
-      - name: Verify and unpack the tested Linux binaries
-        working-directory: artifacts
-        run: |
-          sha256sum --check SHA256SUMS
-          for arch in amd64 arm64; do
-            dest="../server/dist/$arch"
-            mkdir -p "$dest"
-            tar -xzf "wingbell-linux-$arch.tar.gz" -C "$dest" wingbell
-            test -x "$dest/wingbell"
-          done
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: arm64
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern=v{{version}}
-            type=sha
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ./server
-          target: prebuilt
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max

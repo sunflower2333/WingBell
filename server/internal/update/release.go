@@ -23,7 +23,7 @@ import (
 )
 
 // Version is replaced by the release workflow. Keep the source build in sync.
-var Version = "v0.1.0"
+var Version = "v0.1.1"
 
 func newer(tag, current string) bool {
 	if !stable.MatchString(tag) || !stable.MatchString(current) {
