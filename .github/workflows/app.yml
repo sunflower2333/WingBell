@@ -94,6 +94,9 @@ jobs:
         env:
           WINGBELL_RELEASE_APKS: 'true'
         run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sdkmanager 'build-tools;36.0.0'
+          fi
           flutter build apk --release --no-pub --target-platform=android-arm64,android-x64 --dart-define-from-file=client.json
           mkdir -p out
           apk=build/app/outputs/flutter-apk
@@ -120,13 +123,20 @@ jobs:
           trap 'rm -f -- "$keystore"' EXIT
           printf '%s' "${KEYSTORE_BASE64:?Missing Android signing key}" | base64 --decode > "$keystore"
           unset KEYSTORE_BASE64
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           expected=03b2605eaec1075bee6af47baab14ce4ef7aff6b195df77a53b949b49f247236
           for apk in out/wingbell_*.apk; do
+            echo "Signing $apk"
             "$signer" sign --ks "$keystore" --ks-key-alias wingbell \
               --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
               --v4-signing-enabled false "$apk"
-            "$signer" verify --print-certs "$apk" | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
+            echo "Verifying $apk"
+            actual=$("$signer" verify --print-certs-pem "$apk" | openssl x509 -outform DER | sha256sum | cut -d' ' -f1)
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::Unexpected signing certificate for $apk ($actual)"
+              exit 1
+            fi
+            echo "Verified $apk ($actual)"
           done
       - name: Package unsigned iOS device application
         if: runner.os == 'macOS'
