@@ -621,10 +621,17 @@ class Inbox extends ChangeNotifier {
     }
   }
 
-  void read(Json m) {
-    if (m['read'] == true) return;
-    m['read'] = true;
-    if (connectedDevice) _pending[m['id']] = 'read';
+  void read(Json m) => readAll([m]);
+
+  void readAll(Iterable<Json> messages) {
+    var changed = false;
+    for (final m in messages) {
+      if (m['read'] == true) continue;
+      m['read'] = true;
+      if (connectedDevice) _pending[m['id']] = 'read';
+      changed = true;
+    }
+    if (!changed) return;
     _update();
     sync();
     _save();

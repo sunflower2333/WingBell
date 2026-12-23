@@ -7,13 +7,15 @@ Use the configured WingBell endpoint and key. Send only authorized messages in t
 
 ## Write for the inbox and the detail page
 
-Call `send_message` with a short plain-text `title` and a single `body` string. The app displays the title and timestamp separately. Open the body with a complete plain-text sentence that tells the reader what changed, what failed or what decision is needed. The conversation list previews only three lines of raw text. Android notifications can also show raw text.
+Call `send_message` with a short plain-text `title` and a single `body` string. The app displays the title and timestamp separately. Open the body with a complete plain-text sentence that tells the reader what changed, what failed or what decision is needed. The conversation list previews one line from the latest message. Android notifications can also show raw text.
 
 For a report with multiple findings, use Markdown in the rest of `body`. The detail page renders it automatically. Omit `display` for an ordinary report. There is no Markdown flag.
 
 - Separate the summary and sections with blank lines. Group facts under short **bold labels** or `###` headings. Use one bullet per finding and backticks for identifiers, filenames or commands.
 - For progress, distinguish verified results from work still underway. For a failure, give the impact, the most useful evidence and the next action. For completion, give the result and how it was verified. Omit empty sections and keep a single fact brief.
-- Keep code blocks short and narrow. Avoid wide tables. Images appear as placeholders and link taps are disabled. Include essential information directly and give a copyable URL if needed.
+- Keep code blocks short and narrow. Avoid wide tables. Use `> ` for quotes and `[label](https://example.org)` for web links. HTTP and HTTPS links open externally.
+- For an image that should work offline, check that `send_message` offers `image_base64`. Send one authorized static PNG or JPEG as standard base64 without a prefix or line breaks. Limit the file to 128 KiB, each side to 2048 pixels and the total to 2,097,152 pixels. Use `![description](cid:image)` on its own line in `body` to position it, or omit the marker to append it. Do not send the user's private files or screenshots without permission. Check for sensitive metadata. Do not invent base64 or provide a file path.
+- For a remote image, use `![description](https://example.org/chart.png)`. The reader taps to load it from the HTTPS host. Include essential findings in the message itself. Do not embed credentials or private access tokens in URLs.
 - In JSON, use `\n\n` for a paragraph break. In an SDK, pass a string with real line breaks. Do not double-escape the body or wrap the whole message in a code fence.
 
 Adapt the example arguments to the current task. Use only observed facts, actual measurements and fresh event keys.
@@ -21,6 +23,7 @@ Adapt the example arguments to the current task. Use only observed facts, actual
 ```json
 {
   "channel": "GPU thermals",
+  "avatar": "robot",
   "title": "GPU temperature reporting",
   "body": "The GPU thermal zone still needs to be connected.\n\n**Verified**\n\n- The firmware exposes a method for reading `TSENS`.\n- The device tree lists eight sensor points.\n\n**In progress**\n\n- Connect the GPU thermal zone.\n- Check how the driver reports temperature.",
   "idempotency_key": "gpu-thermal-741-sensor"
@@ -30,9 +33,15 @@ Adapt the example arguments to the current task. Use only observed facts, actual
 ## Route and track messages
 
 1. Call `send_message` once per event. WingBell delivers to the key owner's entire inbox. Skip device discovery and selection. If the user requires a single phone, explain that delivery covers the whole account and wait for confirmation before sending.
-2. Use one short, readable `channel` per session. Reuse it throughout that conversation. It appears in the sidebar and page header, so avoid long slugs. The default is `general`. Never send an agent field.
+2. Use one short, readable `channel` per session. Reuse it throughout that conversation. It appears in the conversation list and page header, so avoid long slugs. The default is `general`. Never send an agent field.
 3. Use `normal` priority by default. Reserve `high` or `urgent` for time-sensitive events. Give each event its own `idempotency_key`. If a response is lost, retry with the same key and identical payload. A duplicate receipt refers to the original message.
 4. Skip routine receipt checks. If the user requests confirmation or expects a reply, pass the numeric message `id` to `get_delivery_status`. It returns one inbox status. `received` confirms at least one pairing synced the message. `read` confirms an opening or answer. Either is sufficient for delivery confirmation. `accepted` only means a push provider accepted the request. Never resend to reach other phones or poll until every phone has synced.
+
+## Conversation avatars
+
+When the server advertises `avatar`, choose one icon that fits the session and include it in the first `send_message`. For example, use `"avatar": "rocket"` for a build. Pick from `robot`, `fox`, `cat`, `panda`, `owl`, `penguin`, `whale`, `rocket`, `planet`, `star`, `leaf`, `bell`, `books`, `palette`, `gear` or `satellite`.
+
+Omit the field on subsequent messages to inherit the last unexpired selection for this key and channel. Resend the preset after a long pause or set `initial` to restore the channel initial. Keep retries identical. Icons are decorative and convey no identity or permissions. Never pass URLs, file paths, markup, encoded images or raw emoji. Skip this field on older servers.
 
 ## Android notifications and replies
 
@@ -45,7 +54,7 @@ Use a task's `task_id` on an alert or blocking question only when it should repl
 Example tool arguments for separate calls
 
 ```json
-{"title":"Android tests","body":"26 of 40 tests have passed. The remaining 14 are running.","channel":"APK build 741","display":"live","task_id":"build","progress":65,"idempotency_key":"build-741-65"}
+{"title":"Android tests","body":"26 of 40 tests have passed. The remaining 14 are running.","channel":"APK build 741","avatar":"rocket","display":"live","task_id":"build","progress":65,"idempotency_key":"build-741-65"}
 ```
 
 ```json

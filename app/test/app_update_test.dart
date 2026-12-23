@@ -131,9 +131,19 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换会话'));
-    await tester.pumpAndSettle();
-    expect(find.text('有新版本'), findsOneWidget);
+    expect(
+      tester
+          .widget<Badge>(
+            find
+                .ancestor(
+                  of: find.byIcon(Icons.tune_rounded),
+                  matching: find.byType(Badge),
+                )
+                .first,
+          )
+          .isLabelVisible,
+      isTrue,
+    );
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('关于'));

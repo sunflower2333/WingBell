@@ -605,7 +605,15 @@ components:
       properties:
         title: {type: string, maxLength: 120}
         body: {type: string, description: Markdown up to 16384 UTF-8 bytes}
+        image_base64:
+          type: string
+          maxLength: 174764
+          description: One static PNG or JPEG as standard base64, at most 131072 decoded bytes, 2048 pixels per side and 2097152 pixels total. Use ![label](cid:image) in body to position it. Otherwise shown below the body.
         channel: {type: string, default: general, description: Session name shared by its messages. Maximum 96 UTF-8 bytes.}
+        avatar:
+          type: string
+          enum: [robot, fox, cat, panda, owl, penguin, whale, rocket, planet, star, leaf, bell, books, palette, gear, satellite, initial]
+          description: Optional built-in conversation icon. Omit to reuse the most recent unexpired choice for this sending key and channel. Use initial for the channel initial. Decorative only.
         display: {type: string, enum: [live, done, alert, question], description: Optional Android presentation. Omit for ordinary messages.}
         task_id: {type: string, description: Required for live and done. Optional on alerts and questions for active tasks. Stable within a session. Maximum 128 UTF-8 bytes.}
         choices:

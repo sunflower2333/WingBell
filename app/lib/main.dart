@@ -1,20 +1,27 @@
 import 'dart:io';
+
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'inbox.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'key_manager.dart';
-import 'device_manager.dart';
-import 'user_manager.dart';
+import 'package:permission_handler/permission_handler.dart';
+
 import 'about.dart';
 import 'app_update.dart';
+import 'conversation.dart';
+import 'conversation_avatar.dart';
+import 'device_manager.dart';
 import 'feather_bell.dart';
-import 'pairing_scanner.dart';
-import 'server_update.dart';
+import 'glass_chrome.dart';
+import 'inbox.dart';
+import 'key_manager.dart';
 import 'live.dart';
+import 'message_markdown.dart';
+import 'message_thread.dart';
+import 'pairing_scanner.dart';
+import 'reply_bar.dart';
+import 'server_update.dart';
+import 'user_manager.dart';
 
 class SystemPalette {
   const SystemPalette(this.tones);
@@ -146,15 +153,12 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
     }
     final id = int.tryParse(parts.last);
     if (id == null) return;
-    final item =
-        inbox.items
-            .where(
-              (m) =>
-                  m['display'] == 'question' &&
-                  m['id'] == id &&
-                  m['expires'] > now,
-            )
-            .firstOrNull;
+    final item = inbox.items
+        .where(
+          (m) =>
+              m['display'] == 'question' && m['id'] == id && m['expires'] > now,
+        )
+        .firstOrNull;
     nav.popUntil((route) => route.isFirst);
     mail.currentState?.showQuestion(item);
   }
@@ -242,14 +246,9 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
     debugShowCheckedModeBanner: false,
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    home:
-        setup
-            ? PairView(
-              previous: box!,
-              onSkip: skipSetup,
-              onPaired: acceptDevice,
-            )
-            : Mail(key: mail, box: box!, onPair: acceptDevice),
+    home: setup
+        ? PairView(previous: box!, onSkip: skipSetup, onPaired: acceptDevice)
+        : Mail(key: mail, box: box!, onPair: acceptDevice),
   );
 }
 
@@ -297,25 +296,24 @@ class _PairViewState extends State<PairView> {
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final choice = showDialog<bool>(
       context: context,
-      builder:
-          (context) => AlertDialog(
-            icon: const Icon(Icons.battery_saver_outlined),
-            title: const Text('避免错过消息'),
-            content: const Text(
-              '请在羽铃的「耗电管理」或「电池」中选择「完全允许后台行为」或「不受限制」。'
-              '这有助于及时收到消息和任务进度，但可能会增加耗电。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('暂不设置'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('去设置'),
-              ),
-            ],
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.battery_saver_outlined),
+        title: const Text('避免错过消息'),
+        content: const Text(
+          '请在羽铃的「耗电管理」或「电池」中选择「完全允许后台行为」或「不受限制」。'
+          '这有助于及时收到消息和任务进度，但可能会增加耗电。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('暂不设置'),
           ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('去设置'),
+          ),
+        ],
+      ),
     );
     try {
       await storage.write(key: key, value: 'yes');
@@ -401,16 +399,15 @@ class _PairViewState extends State<PairView> {
       if (mounted) {
         setState(() {
           busy = false;
-          error =
-              e is FormatException
-                  ? '请检查 HTTPS 地址和配对码'
-                  : e is ApiError && e.status == 403
-                  ? '配对码无效或已过期'
-                  : e is ApiError && e.status == 429
-                  ? '请求过于频繁，请稍后重试'
-                  : e is ApiError && e.status >= 500
-                  ? '服务器或临时通道不可用（${e.status}）'
-                  : '无法配对，请检查网络和服务器地址';
+          error = e is FormatException
+              ? '请检查 HTTPS 地址和配对码'
+              : e is ApiError && e.status == 403
+              ? '配对码无效或已过期'
+              : e is ApiError && e.status == 429
+              ? '请求过于频繁，请稍后重试'
+              : e is ApiError && e.status >= 500
+              ? '服务器或临时通道不可用（${e.status}）'
+              : '无法配对，请检查网络和服务器地址';
         });
       }
     }
@@ -530,29 +527,6 @@ class _PairViewState extends State<PairView> {
   }
 }
 
-String timeLabel(int ts) {
-  final d = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
-  final v = d.toString();
-  return DateUtils.isSameDay(d, DateTime.now())
-      ? v.substring(11, 16)
-      : v.substring(5, 16);
-}
-
-String sessionLabel(String name) => name == 'general' ? '默认会话' : name;
-
-Map<String, List<Json>> sessionGroups(List<Json> items) {
-  final sorted = [...items]..sort((a, b) {
-    final order = (b['created'] as int).compareTo(a['created'] as int);
-    return order != 0 ? order : (b['id'] as int).compareTo(a['id'] as int);
-  });
-  final groups = <String, List<Json>>{};
-  for (final m in sorted) {
-    final name = (m['channel'] as String?)?.trim() ?? '';
-    groups.putIfAbsent(name.isEmpty ? 'general' : name, () => []).add(m);
-  }
-  return groups;
-}
-
 class Mail extends StatefulWidget {
   const Mail({
     super.key,
@@ -568,13 +542,66 @@ class Mail extends StatefulWidget {
 }
 
 class _MailState extends State<Mail> {
+  int tab = 0;
+
+  void switchTab(int value) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      tab = value;
+      session = null;
+      replying = anchor = null;
+      _selected.clear();
+      _sessions.clear();
+      _resetSearch();
+    });
+  }
+
+  void endSearch() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(_resetSearch);
+  }
+
+  void _resetSearch() {
+    search = false;
+    query = '';
+    _searchDay = null;
+    _searchText.clear();
+  }
+
+  Future<void> _pickDay(List<Json> items) async {
+    if (items.isEmpty) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final days = items.map(messageDay).toSet();
+    final current = (session, tab, box);
+    final picked = await showDatePicker(
+      context: context,
+      helpText: '按日期查找',
+      cancelText: '取消',
+      confirmText: '确定',
+      firstDate: messageDay(items.last),
+      lastDate: messageDay(items.first),
+      initialDate: days.contains(_searchDay)
+          ? _searchDay
+          : messageDay(items.first),
+      selectableDayPredicate: days.contains,
+    );
+    if (!mounted ||
+        !search ||
+        picked == null ||
+        current != (session, tab, box)) {
+      return;
+    }
+    setState(() => _searchDay = picked);
+  }
+
   String? session;
   String query = '';
+  DateTime? _searchDay;
   bool search = false;
   Inbox get box => widget.box;
   final _selected = <int>{};
+  final _sessions = <String>{};
   final _searchText = TextEditingController();
-  final _scaffold = GlobalKey<ScaffoldState>();
   int? replying;
   int? anchor;
 
@@ -582,30 +609,37 @@ class _MailState extends State<Mail> {
   void didUpdateWidget(Mail oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.box != box) {
+      tab = 0;
       _selected.clear();
+      _sessions.clear();
       session = null;
       anchor = replying = null;
-      search = false;
-      query = '';
-      _searchText.clear();
+      _resetSearch();
     }
   }
 
-  void showQuestion(Json? item) {
-    _scaffold.currentState?.closeDrawer();
+  void showQuestion(Json? item, {bool fromList = false}) {
     if (item == null || item['expires'] <= now) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('消息已删除或已过期')));
       return;
     }
+    if (fromList) {
+      if (search) FocusManager.instance.primaryFocus?.unfocus();
+      setState(() {
+        replying = item['answered'] == true ? null : item['id'];
+      });
+      box.read(item);
+      return;
+    }
     box.read(item);
     setState(() {
       _selected.clear();
-      search = false;
-      _searchText.clear();
-      query = '';
-      session = sessionGroups([item]).keys.single;
+      _sessions.clear();
+      _resetSearch();
+      tab = 0;
+      session = channelOf(item);
       anchor = item['id'];
       replying = item['answered'] == true ? null : anchor;
     });
@@ -626,7 +660,16 @@ class _MailState extends State<Mail> {
     });
   }
 
-  void clearSelection() => setState(_selected.clear);
+  void toggleSession(String name) {
+    setState(() {
+      if (!_sessions.add(name)) _sessions.remove(name);
+    });
+  }
+
+  void clearSelection() => setState(() {
+    _selected.clear();
+    _sessions.clear();
+  });
 
   Future<void> deleteSelected() async {
     final ids = Set<int>.of(_selected);
@@ -634,36 +677,41 @@ class _MailState extends State<Mail> {
     await deleteMessages(ids);
   }
 
-  Future<void> deleteSession(String name, List<Json> rows) async {
-    // Only remove messages included in the confirmation, even if new ones arrive.
-    final ids = rows.map((m) => m['id'] as int).toSet();
+  Future<void> deleteSessions(Map<String, List<Json>> groups) async {
+    final names = _sessions.toSet();
+    final source = box;
+    // Take a snapshot before confirmation. Never include a newer delivery.
+    final ids = {
+      for (final name in names)
+        for (final m in groups[name]!) m['id'] as int,
+    };
+    final description = names.length == 1
+        ? '「${sessionLabel(names.single)}」'
+        : '这 ${names.length} 个会话';
     final cs = Theme.of(context).colorScheme;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder:
-          (dialog) => AlertDialog(
-            title: const Text('删除会话？'),
-            content: Text(
-              '将从本机删除「${sessionLabel(name)}」中的 ${ids.length} 条消息。服务器上的记录会保留。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialog, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: cs.error,
-                  foregroundColor: cs.onError,
-                ),
-                onPressed: () => Navigator.pop(dialog, true),
-                child: const Text('删除会话'),
-              ),
-            ],
+      builder: (dialog) => AlertDialog(
+        title: const Text('删除会话？'),
+        content: Text('将从本机删除$description中的 ${ids.length} 条消息。服务器上的记录会保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('取消'),
           ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: cs.error,
+              foregroundColor: cs.onError,
+            ),
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('删除会话'),
+          ),
+        ],
+      ),
     );
-    if (!mounted || confirmed != true) return;
-    Navigator.pop(context);
+    if (!mounted || box != source || confirmed != true) return;
+    clearSelection();
     await deleteMessages(ids);
   }
 
@@ -675,8 +723,7 @@ class _MailState extends State<Mail> {
       final removed = await box.removeLocal(ids);
       if (!mounted) return;
       final groups = sessionGroups(box.items);
-      final fallback =
-          groups.containsKey(previous) ? previous : groups.keys.firstOrNull;
+      final fallback = groups.containsKey(previous) ? previous : null;
       if (removed.isEmpty) {
         messenger.showSnackBar(const SnackBar(content: Text('消息已更新或已移除')));
         return;
@@ -694,6 +741,7 @@ class _MailState extends State<Mail> {
                 if (mounted &&
                     restored > 0 &&
                     previous != fallback &&
+                    tab == 0 &&
                     session == fallback &&
                     !search &&
                     _selected.isEmpty &&
@@ -725,38 +773,47 @@ class _MailState extends State<Mail> {
 
   void open(Json m) {
     if (box.connectedDevice && m['display'] == 'question') {
-      showQuestion(m);
+      showQuestion(m, fromList: true);
       return;
     }
     box.read(m);
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder:
-            (context) => Scaffold(
-              appBar: AppBar(title: Text(sessionLabel(m['channel']))),
-              body: SafeArea(
+        builder: (context) => Scaffold(
+          body: GlassChrome(
+            title: sessionLabel(channelOf(m)),
+            leading: chromeButton(
+              Icons.arrow_back_rounded,
+              '返回',
+              () => Navigator.pop(context),
+            ),
+            content: (insets) => Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
                 child: ListView(
-                  padding: const EdgeInsets.all(22),
+                  padding: insets + const EdgeInsets.fromLTRB(22, 18, 22, 32),
                   children: [
                     Text(
                       m['title'],
                       style: Theme.of(context).textTheme.headlineSmall
                           ?.copyWith(fontWeight: FontWeight.bold),
                     ),
-                    const SizedBox(height: 12),
-                    Text(timeLabel(m['created'])),
-                    const Divider(height: 36),
-                    MarkdownBody(
-                      data: m['body'],
-                      selectable: true,
-                      sizedImageBuilder: (_) => const Text('[图片]'),
-                      onTapLink: (_, _, _) {},
+                    const SizedBox(height: 10),
+                    Text(
+                      timeLabel(m['created']),
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
+                    const Divider(height: 36),
+                    MessageMarkdown(m['body'], image: m['image_base64']),
                   ],
                 ),
               ),
             ),
+          ),
+        ),
       ),
     );
   }
@@ -765,11 +822,10 @@ class _MailState extends State<Mail> {
     final next = await Navigator.push<Inbox>(
       context,
       MaterialPageRoute(
-        builder:
-            (_) => PairView(
-              previous: box,
-              confirmReplacement: () => unlink(replacing: true),
-            ),
+        builder: (_) => PairView(
+          previous: box,
+          confirmReplacement: () => unlink(replacing: true),
+        ),
       ),
     );
     if (next != null && mounted) {
@@ -795,25 +851,24 @@ class _MailState extends State<Mail> {
   Future<bool> unlink({bool replacing = false}) async {
     final yes = await showDialog<bool>(
       context: context,
-      builder:
-          (c) => AlertDialog(
-            title: Text(replacing ? '重新配对？' : '解除配对？'),
-            content: Text(
-              replacing
-                  ? '新配对成功后将解除本机原有配对，历史消息会保留。'
-                  : '将停止接收新消息。已保存在本机的消息仍可查看、搜索和删除。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(c, true),
-                child: Text(replacing ? '继续配对' : '解除配对'),
-              ),
-            ],
+      builder: (c) => AlertDialog(
+        title: Text(replacing ? '重新配对？' : '解除配对？'),
+        content: Text(
+          replacing
+              ? '新配对成功后将解除本机原有配对，历史消息会保留。'
+              : '将停止接收新消息。已保存在本机的消息仍可查看、搜索和删除。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('取消'),
           ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(replacing ? '继续配对' : '解除配对'),
+          ),
+        ],
+      ),
     );
     if (yes != true || !mounted) return false;
     if (replacing) return true;
@@ -823,21 +878,20 @@ class _MailState extends State<Mail> {
       if (!mounted) return false;
       final local = await showDialog<bool>(
         context: context,
-        builder:
-            (dialog) => AlertDialog(
-              title: const Text('无法联系服务器'),
-              content: const Text('仅在本机解除会保留历史消息。服务器上的设备凭据可能仍然有效。'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialog, false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(dialog, true),
-                  child: const Text('仅在本机解除'),
-                ),
-              ],
+        builder: (dialog) => AlertDialog(
+          title: const Text('无法联系服务器'),
+          content: const Text('仅在本机解除会保留历史消息。服务器上的设备凭据可能仍然有效。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消'),
             ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('仅在本机解除'),
+            ),
+          ],
+        ),
       );
       if (local != true || !mounted) return false;
       try {
@@ -851,29 +905,11 @@ class _MailState extends State<Mail> {
         return false;
       }
     }
-    if (mounted) Navigator.pop(context);
+    if (mounted) switchTab(0);
     return true;
   }
 
-  void openSettings() {
-    Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder:
-            (ctx) => Scaffold(
-              appBar: AppBar(title: const Text('设置')),
-              body: SafeArea(
-                child: ListenableBuilder(
-                  listenable: box,
-                  builder: (context, _) => settings(context),
-                ),
-              ),
-            ),
-      ),
-    );
-  }
-
-  Widget settings(BuildContext context) {
+  Widget settings(BuildContext context, EdgeInsets insets) {
     final theme = Theme.of(context);
     Widget group(String title, List<Widget> items) => Padding(
       padding: const EdgeInsets.only(bottom: 20),
@@ -890,7 +926,9 @@ class _MailState extends State<Mail> {
             ),
           ),
           Material(
-            color: theme.colorScheme.surfaceContainerLow,
+            color: theme.brightness == Brightness.dark
+                ? theme.colorScheme.surfaceContainerHigh
+                : theme.colorScheme.surfaceContainerLowest,
             borderRadius: BorderRadius.circular(22),
             clipBehavior: Clip.antiAlias,
             child: Column(
@@ -918,7 +956,8 @@ class _MailState extends State<Mail> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          key: const PageStorageKey('settings'),
+          padding: insets + const EdgeInsets.fromLTRB(16, 12, 16, 28),
           children: [
             group('设备配对', [
               ListTile(
@@ -945,13 +984,12 @@ class _MailState extends State<Mail> {
                   title: const Text('我的设备'),
                   subtitle: const Text('查看已配对设备，移除旧设备'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap:
-                      () => Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => MyDevices(box: box),
-                        ),
-                      ),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => MyDevices(box: box),
+                    ),
+                  ),
                 ),
                 if (box.admin)
                   ListTile(
@@ -959,13 +997,12 @@ class _MailState extends State<Mail> {
                     title: const Text('用户管理'),
                     subtitle: const Text('管理用户、设备和配对码'),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap:
-                        () => Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => UserManager(box: box),
-                          ),
-                        ),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => UserManager(box: box),
+                      ),
+                    ),
                   ),
 
                 ListTile(
@@ -973,13 +1010,12 @@ class _MailState extends State<Mail> {
                   title: const Text('MCP 密钥管理'),
                   subtitle: const Text('创建和撤销我的密钥'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap:
-                      () => Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => KeyManager(box: box),
-                        ),
-                      ),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => KeyManager(box: box),
+                    ),
+                  ),
                 ),
               ]),
             if (box.paired) ...[
@@ -990,8 +1026,8 @@ class _MailState extends State<Mail> {
                   subtitle: Text(
                     box.routes.isEmpty
                         ? Platform.isAndroid
-                            ? '通过羽铃后台服务接收消息'
-                            : '暂无可用系统推送通道，打开应用时可同步'
+                              ? '通过羽铃后台服务接收消息'
+                              : '暂无可用系统推送通道，打开应用时可同步'
                         : box.routes.map((v) => v.toUpperCase()).join(' → '),
                   ),
                   onTap: () => openAppSettings(),
@@ -1000,16 +1036,14 @@ class _MailState extends State<Mail> {
                   ListTile(
                     leading: const Icon(Icons.track_changes_outlined),
                     title: const Text('实时更新设置'),
-                    onTap:
-                        () => LiveBridge.channel.invokeMethod<void>('settings'),
+                    onTap: () =>
+                        LiveBridge.channel.invokeMethod<void>('settings'),
                   ),
                   ListTile(
                     leading: const Icon(Icons.quickreply_outlined),
                     title: const Text('横幅与快捷回复设置'),
-                    onTap:
-                        () => LiveBridge.channel.invokeMethod<void>(
-                          'alertSettings',
-                        ),
+                    onTap: () =>
+                        LiveBridge.channel.invokeMethod<void>('alertSettings'),
                   ),
                 ],
                 SwitchListTile(
@@ -1052,13 +1086,12 @@ class _MailState extends State<Mail> {
                     title: const Text('后端更新'),
                     subtitle: const Text('检查并安装最新正式版'),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap:
-                        () => Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => ServerUpdate(box: box),
-                          ),
-                        ),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => ServerUpdate(box: box),
+                      ),
+                    ),
                   ),
 
                 ListTile(
@@ -1088,13 +1121,12 @@ class _MailState extends State<Mail> {
                 leading: const Icon(Icons.info_outline_rounded),
                 title: const Text('关于'),
                 trailing: const UpdateHint(chevron: true),
-                onTap:
-                    () => Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => const AboutFeatherBell(),
-                      ),
-                    ),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => const AboutFeatherBell(),
+                  ),
+                ),
               ),
             ]),
           ],
@@ -1104,180 +1136,90 @@ class _MailState extends State<Mail> {
   }
 
   void selectSession(String name) {
-    Navigator.pop(context);
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
-      replying = anchor = null;
+      tab = 0;
+      _sessions.clear();
+      _selected.clear();
+      _resetSearch();
       session = name;
-      search = false;
-      _searchText.clear();
-      query = '';
+      replying = anchor = null;
     });
   }
 
-  Widget avatar(String name, ColorScheme cs) {
-    final alternate = name.runes.fold<int>(0, (a, b) => a + b).isOdd;
-    return CircleAvatar(
-      backgroundColor: alternate ? cs.tertiaryContainer : cs.primaryContainer,
-      foregroundColor:
-          alternate ? cs.onTertiaryContainer : cs.onPrimaryContainer,
-      child: Text(
-        name.characters.first.toUpperCase(),
-        style: const TextStyle(fontWeight: FontWeight.w600),
-      ),
-    );
-  }
-
-  Widget sidebar(BuildContext context, Map<String, List<Json>> groups) {
+  Widget conversations(
+    BuildContext context,
+    Map<String, List<Json>> groups,
+    EdgeInsets insets,
+  ) {
+    if (groups.isEmpty) return timeline(context, const [], insets);
     final cs = Theme.of(context).colorScheme;
-    return Drawer(
-      backgroundColor: cs.surfaceContainerLow,
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 26, 20, 22),
-              child: Row(
-                children: [
-                  const FeatherBell(size: 40),
-                  const SizedBox(width: 12),
-                  Text(
-                    '羽铃',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 4, 16, 8),
-              child: Text(
-                '会话',
-                style: TextStyle(
-                  color: cs.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                children: [
-                  if (groups.isEmpty) const ListTile(title: Text('暂无消息')),
-                  for (final entry in groups.entries)
-                    Builder(
-                      builder: (context) {
-                        final name = entry.key, rows = entry.value;
-                        final unseen =
-                            rows.where((m) => m['read'] != true).length;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: ListTile(
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 4,
-                            ),
-                            selected: name == session,
-                            selectedTileColor: cs.secondaryContainer,
-                            selectedColor: cs.onSecondaryContainer,
-                            leading: avatar(sessionLabel(name), cs),
-                            title: Text(
-                              sessionLabel(name),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            subtitle: Text(
-                              rows.first['title'],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing:
-                                unseen == 0
-                                    ? null
-                                    : Badge.count(
-                                      count: unseen,
-                                      backgroundColor: cs.primary,
-                                      textColor: cs.onPrimary,
-                                    ),
-                            onTap: () => selectSession(name),
-                            onLongPress: () => deleteSession(name, rows),
-                          ),
-                        );
-                      },
-                    ),
-                ],
-              ),
-            ),
-            const Divider(indent: 22, endIndent: 22),
-            if (widget.archived)
-              ListTile(
-                leading: const Icon(Icons.arrow_back),
-                title: const Text('返回设置'),
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.pop(context);
-                },
-              )
-            else
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 6,
-                ),
-                leading: const Icon(Icons.tune_rounded),
-                title: const Text('设置'),
-                trailing: const UpdateHint(),
-                subtitle: Text(
-                  !box.paired
-                      ? '未配对'
-                      : box.revoked
-                      ? '设备已撤销'
-                      : box.online
-                      ? '实时在线'
-                      : '等待连接',
-                ),
-                onTap: () {
-                  Navigator.pop(context);
-                  openSettings();
-                },
-              ),
-          ],
-        ),
+    final names = groups.keys.toList();
+    final list = ListView.separated(
+      key: const PageStorageKey('conversations'),
+      padding: insets + const EdgeInsets.fromLTRB(8, 6, 8, 14),
+      physics: const AlwaysScrollableScrollPhysics(),
+      itemCount: names.length,
+      separatorBuilder: (_, index) => Divider(
+        height: 1,
+        indent: 82,
+        endIndent: 16,
+        color: cs.outlineVariant.withValues(alpha: .55),
       ),
+      itemBuilder: (context, index) {
+        final name = names[index];
+        final rows = groups[name]!;
+        final last = rows.first;
+        return ConversationRow(
+          key: ValueKey(name),
+          name: sessionLabel(name),
+          avatar: last['avatar'],
+          title: last['title'],
+          body: last['body'],
+          time: timeLabel(last['created']),
+          unread: rows.where((m) => m['read'] != true).length,
+          selected: _sessions.contains(name),
+          active: session == name && _sessions.isEmpty,
+          onTap: () =>
+              _sessions.isEmpty ? selectSession(name) : toggleSession(name),
+          onLongPress: () => toggleSession(name),
+        );
+      },
+    );
+    return Material(
+      color: cs.brightness == Brightness.dark
+          ? cs.surface
+          : cs.surfaceContainerLowest,
+      child: box.connectedDevice && !widget.archived
+          ? RefreshIndicator(
+              onRefresh: box.sync,
+              edgeOffset: insets.top,
+              child: list,
+            )
+          : list,
     );
   }
 
-  Widget timeline(BuildContext context, List<Json> found) {
+  Widget timeline(BuildContext context, List<Json> found, EdgeInsets insets) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final cardColor = cs.brightness == Brightness.dark
+        ? cs.surfaceContainerHigh
+        : cs.surfaceContainerLowest;
+    final inRoom = session != null;
+    final showOrigin = !inRoom;
     final today = DateUtils.dateOnly(DateTime.now());
-    DateTime day(Json m) => DateUtils.dateOnly(
-      DateTime.fromMillisecondsSinceEpoch(m['created'] * 1000),
-    );
-    String label(DateTime d) {
-      if (d == today) return '今天';
-      if (d == DateTime(today.year, today.month, today.day - 1)) return '昨天';
-      return '${d.year == today.year ? '' : '${d.year}年'}${d.month}月${d.day}日';
-    }
-
     if (found.isEmpty) {
-      final filtering = query.isNotEmpty;
-      final hint =
-          filtering
-              ? '换个关键词试试'
-              : widget.archived
-              ? null
-              : box.connectedDevice
-              ? '下拉刷新'
-              : '配对设备以获取消息';
+      final filtering = query.isNotEmpty || _searchDay != null;
+      final hint = filtering
+          ? (_searchDay == null ? '换个关键词试试' : '更换日期或清除日期筛选')
+          : widget.archived
+          ? null
+          : box.connectedDevice
+          ? '下拉刷新'
+          : '配对设备以获取消息';
       final empty = CustomScrollView(
+        key: ValueKey('empty/$tab'),
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         slivers: [
@@ -1289,13 +1231,21 @@ class _MailState extends State<Mail> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    filtering ? Icons.search_off_rounded : Icons.inbox_outlined,
+                    filtering
+                        ? Icons.search_off_rounded
+                        : tab == 1
+                        ? Icons.done_all_rounded
+                        : Icons.inbox_outlined,
                     size: 56,
                     color: cs.primary,
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    filtering ? '没有找到匹配的消息' : '收件箱为空',
+                    filtering
+                        ? '没有找到匹配的消息'
+                        : tab == 1
+                        ? '暂无待回复的消息'
+                        : '暂无会话',
                     style: theme.textTheme.titleMedium,
                   ),
                   if (hint != null) ...[
@@ -1322,163 +1272,250 @@ class _MailState extends State<Mail> {
       final m = found[i], isNew = m['read'] != true;
       final selected = _selected.contains(m['id']);
       final focused = replying == m['id'];
-      final date = day(m);
+      final expanded = m['display'] == 'question';
+      final highlighted = selected || focused;
+      final date = messageDay(m);
       final time = DateTime.fromMillisecondsSinceEpoch(
         m['created'] * 1000,
       ).toString().substring(11, 16);
-      return Column(
+      return ReplyVisibility(
         key: ValueKey(m['id']),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (i == 0 || day(found[i - 1]) != date)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 16, 0, 10),
-              child: Text(
-                label(date),
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: cs.primary,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          Card.filled(
-            margin: const EdgeInsets.only(bottom: 10),
-            color:
-                selected || focused
-                    ? cs.secondaryContainer
-                    : isNew
-                    ? cs.primaryContainer.withValues(alpha: .43)
-                    : cs.surfaceContainerLow,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onLongPress: () => toggle(m),
-              onTap: () => _selected.isEmpty ? open(m) : toggle(m),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        active: focused,
+        insets: insets,
+        keyboard: MediaQuery.viewInsetsOf(context).bottom,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (inRoom
+                ? i == found.length - 1 || messageDay(found[i + 1]) != date
+                : i == 0 || messageDay(found[i - 1]) != date)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 16, 4, 12),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        if (_selected.isNotEmpty) ...[
-                          Icon(
-                            selected
-                                ? Icons.check_circle_rounded
-                                : Icons.radio_button_unchecked_rounded,
-                            size: 22,
-                            color: selected ? cs.primary : cs.outline,
-                            semanticLabel: selected ? '已选中' : '未选中',
-                          ),
-                          const SizedBox(width: 10),
-                        ] else if (isNew) ...[
-                          Icon(
-                            Icons.circle,
-                            size: 8,
-                            color: cs.primary,
-                            semanticLabel: '未读',
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                        Expanded(
-                          child: Text(
-                            m['title'],
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight:
-                                  isNew ? FontWeight.bold : FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          time,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        m['body'],
-                        maxLines: focused || anchor == m['id'] ? null : 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          height: 1.5,
-                          color: cs.onSurfaceVariant,
-                        ),
+                    Text(
+                      messageDayLabel(date, today),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
-                    if (m['display'] == 'live')
-                      Padding(
-                        padding: const EdgeInsets.only(top: 14, right: 14),
-                        child: LinearProgressIndicator(
-                          value: (m['progress'] ?? 0) / 100,
-                        ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Divider(
+                        height: 1,
+                        color: cs.outlineVariant.withValues(alpha: .6),
                       ),
-                    if (m['display'] == 'question' ||
-                        m['priority'] == 'urgent' ||
-                        m['priority'] == 'high')
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(
-                          m['display'] == 'question'
-                              ? (m['answered'] == true
-                                  ? '已回复'
-                                  : !box.connectedDevice
-                                  ? '历史问题'
-                                  : focused
-                                  ? '正在回复'
-                                  : '点击回复')
-                              : m['priority'] == 'urgent'
-                              ? '紧急'
-                              : '重要',
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color:
-                                m['priority'] == 'urgent'
-                                    ? cs.error
-                                    : cs.primary,
-                          ),
-                        ),
-                      ),
+                    ),
                   ],
                 ),
               ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: Material(
+                  color: highlighted
+                      ? cs.secondaryContainer
+                      : inRoom && cs.brightness == Brightness.dark
+                      ? cs.surfaceContainerHighest
+                      : cardColor,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                    side: highlighted
+                        ? BorderSide(color: cs.primary)
+                        : inRoom
+                        ? BorderSide(
+                            color: cs.onSurface.withValues(alpha: .065),
+                          )
+                        : BorderSide(color: cs.outlineVariant),
+                  ),
+                  elevation: 0,
+                  animationDuration: const Duration(milliseconds: 180),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onLongPress: () => toggle(m),
+                    onTap: () => _selected.isEmpty ? open(m) : toggle(m),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(15, 12, 15, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (showOrigin)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Row(
+                                children: [
+                                  ConversationAvatar(
+                                    sessionLabel(channelOf(m)),
+                                    avatar: m['avatar'],
+                                    size: 26,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      sessionLabel(channelOf(m)),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelLarge
+                                          ?.copyWith(
+                                            color: cs.primary,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (_selected.isNotEmpty) ...[
+                                Icon(
+                                  selected
+                                      ? Icons.check_circle_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                                  size: 22,
+                                  color: selected ? cs.primary : cs.outline,
+                                  semanticLabel: selected ? '已选中' : '未选中',
+                                ),
+                                const SizedBox(width: 10),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  m['title'],
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    letterSpacing: 0,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 18),
+                              if (isNew && _selected.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 8,
+                                    right: 5,
+                                  ),
+                                  child: Icon(
+                                    Icons.circle,
+                                    size: 8,
+                                    color: cs.primary,
+                                    semanticLabel: '未读',
+                                  ),
+                                ),
+                              if (!isNew || _selected.isNotEmpty)
+                                const SizedBox(width: 13),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  time,
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: m['image_base64'] != null
+                                ? ImageSnippet(
+                                    body: m['body'],
+                                    image: m['image_base64'],
+                                    expanded: expanded,
+                                  )
+                                : Text(
+                                    messagePreview(m['body']),
+                                    maxLines: expanded
+                                        ? null
+                                        : inRoom
+                                        ? 5
+                                        : 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      height: 1.5,
+                                      color: cs.onSurfaceVariant,
+                                    ),
+                                  ),
+                          ),
+                          if (m['display'] == 'live')
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                top: 14,
+                                right: 14,
+                              ),
+                              child: LinearProgressIndicator(
+                                value: (m['progress'] ?? 0) / 100,
+                              ),
+                            ),
+                          if (m['display'] == 'question' ||
+                              m['priority'] == 'urgent' ||
+                              m['priority'] == 'high')
+                            Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: Text(
+                                m['display'] == 'question'
+                                    ? (m['answered'] == true
+                                          ? '已回复'
+                                          : !box.connectedDevice
+                                          ? '历史问题'
+                                          : focused
+                                          ? '正在回复'
+                                          : '点击回复')
+                                    : m['priority'] == 'urgent'
+                                    ? '紧急'
+                                    : '重要',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: m['priority'] == 'urgent'
+                                      ? cs.error
+                                      : cs.primary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
-    // Start at the linked message, even when newer messages are off screen.
-    final index = found.indexWhere((m) => m['id'] == anchor);
-    final split = index < 0 ? 0 : index;
-    const center = ValueKey('linked-message');
     return RefreshIndicator(
       onRefresh: box.sync,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: CustomScrollView(
-          key: PageStorageKey('inbox/$session/$search/$anchor'),
-          center: center,
-          physics: const AlwaysScrollableScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          slivers: [
-            if (split > 0)
-              SliverList.builder(
-                itemCount: split,
-                itemBuilder: (context, i) => row(context, split - i - 1),
+        child: inRoom
+            ? MessageThread(
+                key: ValueKey((session, search, query, _searchDay, anchor)),
+                items: found,
+                linked: anchor,
+                composing: replying != null,
+                insets: insets,
+                row: row,
+              )
+            : CustomScrollView(
+                key: PageStorageKey(
+                  'inbox/$session/$tab/$search/$_searchDay/$anchor',
+                ),
+                primary: false,
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverToBoxAdapter(child: SizedBox(height: insets.top)),
+                  SliverList.builder(itemCount: found.length, itemBuilder: row),
+                  SliverToBoxAdapter(
+                    child: TimelineTail(height: insets.bottom + 12),
+                  ),
+                ],
               ),
-            SliverList.builder(
-              key: center,
-              itemCount: found.length - split,
-              itemBuilder: (context, i) => row(context, split + i),
-            ),
-            const SliverToBoxAdapter(child: SizedBox(height: 20)),
-          ],
-        ),
       ),
     );
   }
@@ -1488,46 +1525,212 @@ class _MailState extends State<Mail> {
     listenable: box,
     builder: (context, _) {
       final groups = sessionGroups(box.items);
-      if (!groups.containsKey(session)) {
-        session = groups.keys.firstOrNull;
-        if (search) {
-          search = false;
-          _searchText.clear();
-          query = '';
-        }
+      final colors = Theme.of(context).colorScheme;
+      final background = colors.brightness == Brightness.dark
+          ? colors.surface
+          : colors.surfaceContainerLow;
+      if (session != null && !groups.containsKey(session)) {
+        session = null;
+        _resetSearch();
       }
-      final current = groups[session] ?? const <Json>[];
-      if (anchor != null && !current.any((m) => m['id'] == anchor)) {
-        anchor = null;
-      }
-      final target =
-          current
-              .where(
-                (m) =>
-                    box.connectedDevice &&
-                    m['id'] == replying &&
-                    m['answered'] != true &&
-                    m['expires'] > now,
-              )
-              .firstOrNull;
+      final inRoom = session != null;
+      final overview = tab == 0 && !inRoom && !search;
+      final size = MediaQuery.sizeOf(context);
+      final wide = size.width >= 840 && size.width > size.height;
+      if (!wide && !overview) _sessions.clear();
+      bool needsReply(Json m) =>
+          m['display'] == 'question' &&
+          m['answered'] != true &&
+          m['expires'] > now;
+      final pending = widget.archived || !box.connectedDevice
+          ? const <Json>[]
+          : box.items.where(needsReply).toList();
+      final items = inRoom
+          ? groups[session]!
+          : tab == 1
+          ? ([...pending]..sort(recentFirst))
+          : search
+          ? ([...box.items]..sort(recentFirst))
+          : const <Json>[];
+      final found = items.where((m) {
+        if (_searchDay != null && messageDay(m) != _searchDay) return false;
+        return query.isEmpty ||
+            (!inRoom &&
+                sessionLabel(channelOf(m)).toLowerCase().contains(query)) ||
+            '${m['title']} ${m['body']}'.toLowerCase().contains(query);
+      }).toList();
+      if (anchor != null && !found.any((m) => m['id'] == anchor)) anchor = null;
+      final target = found
+          .where(
+            (m) =>
+                box.connectedDevice &&
+                m['id'] == replying &&
+                m['answered'] != true &&
+                m['expires'] > now,
+          )
+          .firstOrNull;
       if (target == null) replying = null;
-      final found =
-          current
-              .where(
-                (m) =>
-                    query.isEmpty ||
-                    '${m['title']}\n${m['body']}'.toLowerCase().contains(query),
-              )
-              .toList();
       final visible = found.map((m) => m['id'] as int).toSet();
       _selected.retainAll(visible);
-      final selecting = _selected.isNotEmpty;
-      final all = _selected.length == visible.length;
-      final elsewhere = groups.entries.any(
-        (e) => e.key != session && e.value.any((m) => m['read'] != true),
+      _sessions.retainAll(groups.keys.toSet());
+      final choosingSessions = _sessions.isNotEmpty;
+      final count = choosingSessions ? _sessions.length : _selected.length;
+      final selecting = count > 0;
+      final all = count == (choosingSessions ? groups.length : visible.length);
+      void toggleAll() {
+        setState(() {
+          if (all) {
+            _sessions.clear();
+            _selected.clear();
+          } else if (choosingSessions) {
+            _sessions.addAll(groups.keys);
+          } else {
+            _selected.addAll(visible);
+          }
+        });
+      }
+
+      final selectionActions = <Widget>[
+        chromeButton(
+          all ? Icons.deselect_rounded : Icons.select_all_rounded,
+          all ? '取消全选' : '全选',
+          toggleAll,
+        ),
+        chromeButton(
+          Icons.delete_outline_rounded,
+          choosingSessions ? '删除所选会话' : '删除所选消息',
+          choosingSessions ? () => deleteSessions(groups) : deleteSelected,
+        ),
+      ];
+      final closeSelection = chromeButton(
+        Icons.close_rounded,
+        '退出选择',
+        clearSelection,
       );
+      final backToSettings = widget.archived
+          ? chromeButton(
+              Icons.arrow_back_rounded,
+              '返回设置',
+              () => Navigator.pop(context),
+            )
+          : null;
+      final title = widget.archived ? '本机历史' : '会话';
+      final selectInPanel = selecting && !(wide && choosingSessions);
+
+      void startSearch({bool global = false}) {
+        setState(() {
+          replying = anchor = null;
+          if (global || tab == 2) {
+            tab = 0;
+            session = null;
+          }
+          _resetSearch();
+          search = true;
+        });
+      }
+
+      final detail = GlassChrome(
+        key: const ValueKey('reader'),
+        hideHeader: wide && overview,
+        title: selectInPanel
+            ? (choosingSessions ? '已选 $count 个会话' : '已选 $count 条')
+            : tab == 2
+            ? '设置'
+            : tab == 1
+            ? '待回复'
+            : inRoom
+            ? sessionLabel(session!)
+            : title,
+        leading: selectInPanel
+            ? closeSelection
+            : search
+            ? chromeButton(Icons.arrow_back_rounded, '关闭搜索', endSearch)
+            : wide
+            ? null
+            : inRoom
+            ? chromeButton(Icons.arrow_back_rounded, '返回会话', () => switchTab(0))
+            : backToSettings,
+        tab: tab,
+        pending: pending.length,
+        page: tab == 2
+            ? 3
+            : tab == 1
+            ? 2
+            : inRoom
+            ? 1
+            : 0,
+        section: session,
+        onSelect: wide || widget.archived || inRoom || selecting || search
+            ? null
+            : switchTab,
+        onSearch:
+            inRoom || selecting || search || (wide && (overview || tab == 2))
+            ? null
+            : () => startSearch(),
+        actions: selectInPanel
+            ? selectionActions
+            : [
+                if (inRoom && !search)
+                  ConversationMenu(
+                    onSearch: () => startSearch(),
+                    onReadAll: items.any((m) => m['read'] != true)
+                        ? () => box.readAll(items)
+                        : null,
+                  ),
+              ],
+        searchField: search && !selecting
+            ? MessageSearchField(
+                controller: _searchText,
+                hint: inRoom
+                    ? '搜索当前会话'
+                    : tab == 1
+                    ? '搜索待回复消息'
+                    : '搜索会话或消息',
+                day: _searchDay,
+                onPickDay: items.isEmpty ? null : () => _pickDay(items),
+                onClearDay: () => setState(() => _searchDay = null),
+                onChanged: (v) =>
+                    setState(() => query = v.trim().toLowerCase()),
+              )
+            : null,
+
+        reply: target == null
+            ? null
+            : ReplyBar(
+                key: ValueKey(target['id']),
+                box: box,
+                message: target,
+                onClose: () => setState(() => replying = null),
+              ),
+        content: (insets) {
+          if (tab == 2) return settings(context, insets);
+          if (wide && overview) {
+            return const ConversationCanvas(
+              child: Center(
+                child: Opacity(opacity: .09, child: FeatherBell(size: 104)),
+              ),
+            );
+          }
+          final list = Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: overview
+                  ? conversations(context, groups, insets)
+                  : timeline(context, found, insets),
+            ),
+          );
+          if (inRoom) return ConversationCanvas(child: list);
+          return ColoredBox(
+            color: overview && colors.brightness == Brightness.light
+                ? colors.surfaceContainerLowest
+                : background,
+            child: list,
+          );
+        },
+      );
+      final leftWidth = (size.width * .35).clamp(320.0, 440.0);
       return PopScope(
-        canPop: !selecting && !search && target == null,
+        canPop: !selecting && !search && target == null && tab == 0 && !inRoom,
         onPopInvokedWithResult: (popped, _) {
           if (popped || !mounted) return;
           if (selecting) {
@@ -1535,330 +1738,57 @@ class _MailState extends State<Mail> {
           } else if (target != null) {
             setState(() => replying = null);
           } else if (search) {
-            setState(() {
-              search = false;
-              _searchText.clear();
-              query = '';
-            });
+            endSearch();
+          } else if (inRoom || tab != 0) {
+            switchTab(0);
           }
         },
         child: Scaffold(
-          key: _scaffold,
-          drawer: selecting ? null : sidebar(context, groups),
-          drawerEdgeDragWidth: 42,
-          appBar:
-              selecting
-                  ? AppBar(
-                    backgroundColor:
-                        Theme.of(context).colorScheme.secondaryContainer,
-                    leading: IconButton(
-                      icon: const Icon(Icons.close_rounded),
-                      tooltip: '退出选择',
-                      onPressed: clearSelection,
+          backgroundColor: background,
+          body: Row(
+            children: [
+              if (wide) ...[
+                SizedBox(
+                  width: leftWidth,
+                  child: IgnorePointer(
+                    ignoring: _selected.isNotEmpty,
+                    child: GlassChrome(
+                      key: const ValueKey('session-list'),
+                      title: choosingSessions ? '已选 $count 个会话' : title,
+                      leading: choosingSessions
+                          ? closeSelection
+                          : backToSettings,
+                      actions: choosingSessions ? selectionActions : const [],
+                      tab: tab,
+                      pending: pending.length,
+                      onSelect: widget.archived || choosingSessions
+                          ? null
+                          : switchTab,
+                      onSearch: choosingSessions
+                          ? null
+                          : () => startSearch(global: true),
+                      content: (insets) =>
+                          conversations(context, groups, insets),
                     ),
-                    title: Text('已选 ${_selected.length} 条'),
-                    actions: [
-                      TextButton(
-                        onPressed:
-                            () => setState(() {
-                              if (all) {
-                                _selected.clear();
-                              } else {
-                                _selected.addAll(visible);
-                              }
-                            }),
-                        child: Text(all ? '取消全选' : '全选'),
-                      ),
-                      IconButton(
-                        tooltip: '删除所选消息',
-                        onPressed: deleteSelected,
-                        icon: const Icon(Icons.delete_outline_rounded),
-                      ),
-                    ],
-                  )
-                  : AppBar(
-                    leading: Builder(
-                      builder:
-                          (ctx) => IconButton(
-                            tooltip: '切换会话',
-                            onPressed: () => Scaffold.of(ctx).openDrawer(),
-                            icon: Badge(
-                              isLabelVisible: elsewhere,
-                              child: const Icon(Icons.menu_rounded),
-                            ),
-                          ),
-                    ),
-                    title:
-                        search
-                            ? TextField(
-                              controller: _searchText,
-                              autofocus: _searchText.text.isEmpty,
-                              decoration: InputDecoration(
-                                hintText: '搜索当前会话',
-                                border: InputBorder.none,
-                                filled: false,
-                              ),
-                              onChanged:
-                                  (v) => setState(
-                                    () => query = v.trim().toLowerCase(),
-                                  ),
-                            )
-                            : Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  session == null
-                                      ? '收件箱'
-                                      : sessionLabel(session!),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  '${box.connectedDevice ? '' : '本机 · '}${current.length} 条消息',
-                                  style:
-                                      Theme.of(context).textTheme.labelMedium,
-                                ),
-                              ],
-                            ),
-                    actions: [
-                      if (widget.archived)
-                        IconButton(
-                          tooltip: '返回设置',
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.close),
-                        ),
-                      IconButton(
-                        tooltip: search ? '关闭搜索' : '搜索消息',
-                        onPressed:
-                            () => setState(() {
-                              replying = anchor = null;
-                              search = !search;
-                              _searchText.clear();
-                              query = '';
-                            }),
-                        icon: Icon(search ? Icons.close : Icons.search_rounded),
-                      ),
-                    ],
                   ),
-          body: SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: LayoutBuilder(
-                  builder:
-                      (context, bounds) => Column(
-                        children: [
-                          Expanded(child: timeline(context, found)),
-                          if (target != null)
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxHeight: bounds.maxHeight * .8,
-                              ),
-                              child: SingleChildScrollView(
-                                reverse: true,
-                                child: ReplyBar(
-                                  key: ValueKey(target['id']),
-                                  box: box,
-                                  message: target,
-                                  onClose:
-                                      () => setState(() => replying = null),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
+                ),
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: colors.outlineVariant.withValues(alpha: .6),
+                ),
+              ],
+              Expanded(
+                key: const ValueKey('reading-pane'),
+                child: IgnorePointer(
+                  ignoring: wide && choosingSessions,
+                  child: detail,
                 ),
               ),
-            ),
+            ],
           ),
         ),
       );
     },
   );
-}
-
-class ReplyBar extends StatefulWidget {
-  const ReplyBar({
-    super.key,
-    required this.box,
-    required this.message,
-    required this.onClose,
-  });
-  final Inbox box;
-  final Json message;
-  final VoidCallback onClose;
-
-  @override
-  State<ReplyBar> createState() => _ReplyBarState();
-}
-
-class _ReplyBarState extends State<ReplyBar> {
-  final text = TextEditingController();
-  bool busy = false;
-  String? error;
-
-  @override
-  void dispose() {
-    text.dispose();
-    super.dispose();
-  }
-
-  Future<void> send() async {
-    if (busy) return;
-    if (text.text.trim().isEmpty) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    final inbox = widget.box;
-    try {
-      await inbox.reply(widget.message['id'], text.text);
-      if (Platform.isAndroid) {
-        final tag = LiveBridge.tag(inbox.id, widget.message);
-        await LiveBridge.channel.invokeMethod<void>('cancel', tag);
-      }
-    } on Object catch (e) {
-      error =
-          e is ApiError && [404, 409, 410].contains(e.status)
-              ? '此问题已失效或已回复'
-              : '发送失败，请检查网络后重试';
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final choices =
-        (widget.message['choices'] as List?)?.cast<String>() ??
-        const <String>[];
-    return Material(
-      color: cs.surfaceContainerLow,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.reply_rounded, size: 19, color: cs.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    widget.message['title'],
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: cs.primary,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: '关闭回复',
-                  onPressed: busy ? null : widget.onClose,
-                  icon: const Icon(Icons.close_rounded, size: 20),
-                ),
-              ],
-            ),
-            if (choices.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    spacing: 8,
-                    children: [
-                      for (final choice in choices)
-                        ActionChip(
-                          label: Text(choice),
-                          backgroundColor: cs.secondaryContainer,
-                          labelStyle: TextStyle(color: cs.onSecondaryContainer),
-                          side: BorderSide.none,
-                          onPressed:
-                              busy
-                                  ? null
-                                  : () {
-                                    text.value = TextEditingValue(
-                                      text: choice,
-                                      selection: TextSelection.collapsed(
-                                        offset: choice.length,
-                                      ),
-                                    );
-                                  },
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: text,
-                    autofocus: true,
-                    minLines: 1,
-                    maxLines: 3,
-                    maxLength: 1000,
-                    enabled: !busy,
-                    decoration: InputDecoration(
-                      hintText: '回复这条消息…',
-                      counterText: '',
-                      filled: true,
-                      fillColor: cs.surfaceContainerLowest,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 14,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(26),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: text,
-                  builder:
-                      (context, value, _) => IconButton.filled(
-                        tooltip: '发送回复',
-                        icon:
-                            busy
-                                ? const SizedBox.square(
-                                  dimension: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                                : const Icon(Icons.send_rounded),
-                        style: IconButton.styleFrom(
-                          minimumSize: const Size.square(50),
-                        ),
-                        onPressed:
-                            busy || value.text.trim().isEmpty ? null : send,
-                      ),
-                ),
-              ],
-            ),
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(error!, style: TextStyle(color: cs.error)),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 }

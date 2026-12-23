@@ -3,7 +3,7 @@ description: A private inbox for agent notifications.
 publish_to: none
 version: 0.1.3+5
 environment:
-  sdk: '>=3.7.0 <4.0.0'
+  sdk: '>=3.12.2 <4.0.0'
 dependencies:
   flutter:
     sdk: flutter
@@ -14,6 +14,7 @@ dependencies:
   flutter_svg: ^2.0.17
   qr_flutter: ^4.1.0
   flutter_secure_storage: ^9.2.4
+  flutter_miuix: 1.4.0
   flutter_markdown: 0.7.7+1
   mobile_scanner: 6.0.11
   image_picker: ^1.1.2

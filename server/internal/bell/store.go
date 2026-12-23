@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +38,10 @@ CREATE TABLE IF NOT EXISTS admin_devices(
 CREATE TABLE IF NOT EXISTS messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, nonce TEXT NOT NULL, spec TEXT NOT NULL,
  created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(agent,nonce));
+CREATE TABLE IF NOT EXISTS message_avatars(
+ msg INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ agent TEXT NOT NULL, channel TEXT NOT NULL, avatar TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS avatar_history ON message_avatars(agent,channel,msg DESC);
 CREATE TABLE IF NOT EXISTS deliveries(
  msg INTEGER REFERENCES messages ON DELETE CASCADE, device TEXT REFERENCES devices ON DELETE CASCADE,
  state TEXT NOT NULL, route TEXT NOT NULL DEFAULT '', due INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
@@ -237,6 +242,8 @@ func (b *Bell) pair(p Pair) (Session, error) {
 	return out, nil
 }
 
+var avatarNames = []string{"robot", "fox", "cat", "panda", "owl", "penguin", "whale", "rocket", "planet", "star", "leaf", "bell", "books", "palette", "gear", "satellite", "initial"}
+
 type Send struct {
 	Display  string   `json:"display,omitempty" jsonschema:"Optional Android presentation: live for an active user task, done to finish it, alert for a banner, question for a reply."`
 	Task     string   `json:"task_id,omitempty" jsonschema:"Stable ID within this session. Required for live and done. Optional for alerts and questions during a time-sensitive active task."`
@@ -244,7 +251,9 @@ type Send struct {
 	Progress int      `json:"progress,omitempty" jsonschema:"Completion percentage from 0 to 100 for live updates."`
 	Title    string   `json:"title" jsonschema:"Notification title"`
 	Body     string   `json:"body" jsonschema:"Markdown body without secrets"`
+	Image    string   `json:"image_base64,omitempty" jsonschema:"Optional single static PNG or JPEG as plain base64. Maximum 128 KiB decoded, 2048 pixels per side and 2097152 pixels total. Place it in body with ![description](cid:image) or omit the marker to append. Never use a path or URL."`
 	Channel  string   `json:"channel,omitempty" jsonschema:"Session name. Reuse for all messages in this conversation."`
+	Avatar   string   `json:"avatar,omitempty" jsonschema:"Local conversation icon. Pick a preset on the first message, omit to inherit for this key and channel, or use initial to reset. No uploads or URLs."`
 	Priority string   `json:"priority,omitempty" jsonschema:"normal, high or urgent"`
 	Nonce    string   `json:"idempotency_key,omitempty" jsonschema:"Stable event identifier. Reuse unchanged on retries."`
 	TTL      int64    `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
@@ -287,6 +296,9 @@ func (b *Bell) devices(user string) ([]Device, error) {
 }
 func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	var out Receipt
+	if s.Avatar != "" && !slices.Contains(avatarNames, s.Avatar) {
+		return out, errors.New("invalid avatar preset")
+	}
 	switch s.Display {
 	case "live", "done":
 		if strings.TrimSpace(s.Task) == "" || len(s.Task) > 128 {
@@ -317,6 +329,9 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 		return out, errors.New("invalid progress")
 	}
 	s.Title = strings.TrimSpace(s.Title)
+	if err := s.normalizeImage(); err != nil {
+		return out, err
+	}
 	if s.Priority == "" {
 		s.Priority = "normal"
 	}
@@ -364,6 +379,22 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	if err != nil {
 		return out, err
 	}
+	// Snapshot the preset separately so a retry still compares the original input.
+	// The agent is the server-side key identifier, never a client-supplied name.
+	if s.Avatar == "" {
+		err = tx.QueryRow(`SELECT a.avatar FROM message_avatars a JOIN messages m ON m.id=a.msg
+ WHERE a.agent=? AND a.channel=? AND m.expires>? ORDER BY a.msg DESC LIMIT 1`,
+			agent, s.Channel, stamp).Scan(&s.Avatar)
+		if err != nil && err != sql.ErrNoRows {
+			return out, err
+		}
+	}
+	if s.Avatar != "" {
+		if _, err = tx.Exec("INSERT INTO message_avatars(msg,agent,channel,avatar) VALUES(?,?,?,?)",
+			out.ID, agent, s.Channel, s.Avatar); err != nil {
+			return out, err
+		}
+	}
 	res, err = tx.Exec(`INSERT INTO deliveries(msg,device,state,due)
  SELECT ?,id,'queued',? FROM devices WHERE user_id=?`, out.ID, stamp+4, user)
 	if err != nil {
@@ -392,7 +423,8 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 }
 
 func (b *Bell) inbox(id string, after int64) ([]Message, error) {
-	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires FROM deliveries d JOIN messages m ON m.id=d.msg
+	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires,COALESCE(a.avatar,'')
+ FROM deliveries d JOIN messages m ON m.id=d.msg LEFT JOIN message_avatars a ON a.msg=m.id
  WHERE d.device=? AND m.id>? AND m.expires>? AND d.state!='superseded' ORDER BY m.id LIMIT 50`, id, after, now())
 	if err != nil {
 		return nil, err
@@ -401,13 +433,14 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		var spec string
-		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires); err != nil {
+		var spec, avatar string
+		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires, &avatar); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(spec), &m.Send); err != nil {
 			return nil, err
 		}
+		m.Avatar = avatar
 		m.Nonce = ""
 		out = append(out, m)
 	}

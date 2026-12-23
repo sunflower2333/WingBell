@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sunflower2333/WingBell/server/internal/update"
 	"golang.org/x/time/rate"
@@ -372,7 +373,11 @@ func (b *Bell) Handler() http.Handler {
 			fail(w, 403, "invalid origin")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		limit := int64(65536)
+		if r.Method == http.MethodPost && (r.URL.Path == "/mcp" || r.URL.Path == "/v1/messages") {
+			limit += 4 * ((maxImageBytes + 2) / 3)
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -381,9 +386,21 @@ type target struct {
 	ID int64 `json:"id"`
 }
 
+func sendInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[Send](nil)
+	if err != nil {
+		panic(err)
+	}
+	field := schema.Properties["avatar"]
+	for _, name := range avatarNames {
+		field.Enum = append(field.Enum, name)
+	}
+	return schema
+}
+
 func (b *Bell) mcpHandler(user, agent string) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "wingbell", Version: strings.TrimPrefix(update.Version, "v")}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "send_message", Description: "Send once to the personal inbox. The server handles distribution automatically. Never send credentials. A receipt confirms queueing only."}, func(ctx context.Context, req *mcp.CallToolRequest, in Send) (*mcp.CallToolResult, Receipt, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "send_message", InputSchema: sendInputSchema(), Description: "Send once to the personal inbox. Choose an optional built-in avatar for the conversation. The server handles distribution automatically. Never send credentials. A receipt confirms queueing only."}, func(ctx context.Context, req *mcp.CallToolRequest, in Send) (*mcp.CallToolResult, Receipt, error) {
 		v, e := b.send(user, agent, in)
 		return nil, v, e
 	})
