@@ -166,6 +166,13 @@ void main() {
       }
 
       await showDrawer(ordinary);
+      await tester.tap(find.text('重新配对'));
+      await tester.pumpAndSettle();
+      expect(find.text('扫描配对二维码'), findsOneWidget);
+      expect(find.text('重新配对？'), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(ordinary.paired, isTrue);
       expect(find.text('后端更新'), findsNothing);
       await expectLater(ordinary.serverUpdate(), throwsA(isA<ApiError>()));
       expect(find.text('用户管理'), findsNothing);
@@ -541,6 +548,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('构建'), findsNothing);
+    expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('项目地址'), findsOneWidget);
     expect(find.text(projectUrl), findsNothing);
     expect(find.byType(FeatherBell), findsOneWidget);

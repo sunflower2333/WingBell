@@ -83,11 +83,11 @@ jobs:
             (cd "packages/WingBell-$platform" && sha256sum --check SHA256SUMS)
           done
           mkdir release
-          cp packages/WingBell-Android/WingBell.apk \
+          cp packages/WingBell-Android/wingbell_{arm64,x86-64,generic}.apk \
              packages/WingBell-iOS/WingBell-ios-unsigned.zip \
              packages/WingBell-Linux/wingbell-linux-{amd64,arm64}.tar.gz release/
           cd release
-          sha256sum WingBell.apk WingBell-ios-unsigned.zip wingbell-linux-*.tar.gz > SHA256SUMS
+          sha256sum wingbell_*.apk WingBell-ios-unsigned.zip wingbell-linux-*.tar.gz > SHA256SUMS
           gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/stable"
           python3 ../tools/version.py --plan < "$RUNNER_TEMP/stable" | grep -Fx 'release=true'
@@ -96,8 +96,8 @@ jobs:
           fi
           gh release create "$TAG" --target "$GITHUB_SHA" --latest --generate-notes \
             --title "WingBell $TAG" \
-            --notes "Android test APK, unsigned iOS build and Linux server binaries. Back up SQLite before upgrading from a single-user server." \
-            WingBell.apk WingBell-ios-unsigned.zip wingbell-linux-amd64.tar.gz wingbell-linux-arm64.tar.gz SHA256SUMS
+            --notes "Android APKs for arm64 and x86-64 (generic includes both), unsigned iOS build and Linux server binaries. Back up SQLite before upgrading from a single-user server." \
+            wingbell_*.apk WingBell-ios-unsigned.zip wingbell-linux-amd64.tar.gz wingbell-linux-arm64.tar.gz SHA256SUMS
 
   image:
     needs: [plan, server, release]

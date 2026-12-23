@@ -35,6 +35,19 @@ android {
     compileSdk = 36
     ndkVersion = "27.0.12077973"
 
+    // Publish the universal and standalone APKs with the same version code.
+    // Switching between them should not count as a version downgrade.
+    if (providers.environmentVariable("WINGBELL_RELEASE_APKS").orNull == "true") {
+        splits.abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
+        // The bundled barcode scanner also ships native libraries for 32-bit CPUs.
+        packaging.jniLibs.excludes += setOf("**/armeabi-v7a/*.so", "**/x86/*.so")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
@@ -61,7 +74,8 @@ android {
     buildTypes {
         release {
 
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // Local builds remain installable. CI signs the final APKs separately
+            // so the production key is never passed to Gradle or Flutter.
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

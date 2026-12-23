@@ -4,9 +4,41 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'app_update.dart';
 import 'feather_bell.dart';
 
-const projectUrl = 'https://github.com/sunflower2333/WingBell';
+export 'app_update.dart' show projectUrl;
+
+class UpdateScope extends InheritedNotifier<AppUpdates> {
+  const UpdateScope({super.key, required super.notifier, required super.child});
+
+  static AppUpdates? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<UpdateScope>()?.notifier;
+}
+
+class UpdateHint extends StatelessWidget {
+  const UpdateHint({super.key, this.chevron = false});
+  final bool chevron;
+
+  @override
+  Widget build(BuildContext context) {
+    final available = UpdateScope.of(context)?.available == true;
+    if (!available && !chevron) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (available)
+          Badge(
+            backgroundColor: Theme.of(context).colorScheme.primary,
+            textColor: Theme.of(context).colorScheme.onPrimary,
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+            label: const Text('有新版本'),
+          ),
+        if (chevron) const Icon(Icons.chevron_right),
+      ],
+    );
+  }
+}
 
 Future<String> _version() async {
   final info = await PackageInfo.fromPlatform();
@@ -54,10 +86,64 @@ class _AboutFeatherBellState extends State<AboutFeatherBell> {
     notify('链接已复制');
   }
 
+  Future<void> openRelease(String version) async {
+    try {
+      final uri = await deviceReleaseLink(version);
+      if (!mounted) return;
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } on Exception {
+      // The project link is also available by long press.
+    }
+    notify('无法打开浏览器，请从项目地址查看发布版本');
+  }
+
+  Widget updateTile(AppUpdates updates) {
+    final available = updates.available;
+    final busy = updates.checking;
+    final label =
+        busy
+            ? '正在检查更新…'
+            : available
+            ? '下载更新'
+            : '检查更新';
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+      leading: Icon(
+        available ? Icons.download_rounded : Icons.system_update_rounded,
+      ),
+      title: Text(label),
+      subtitle:
+          available
+              ? Text('当前 ${updates.installed} · 最新 ${updates.latest}')
+              : !busy && updates.failed
+              ? const Text('检查失败，点按重试')
+              : !busy && updates.latest != null
+              ? const Text('已是最新版本')
+              : null,
+      trailing:
+          busy
+              ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+              : Icon(
+                available ? Icons.open_in_new_rounded : Icons.refresh_rounded,
+                size: 20,
+              ),
+      onTap:
+          busy
+              ? null
+              : available
+              ? () => openRelease(updates.latest!)
+              : () => updates.check(manual: true),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final updates = UpdateScope.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('关于')),
       body: SafeArea(
@@ -104,6 +190,15 @@ class _AboutFeatherBellState extends State<AboutFeatherBell> {
                           ),
                         ),
                       ),
+                      if (updates != null) ...[
+                        updateTile(updates),
+                        Divider(
+                          height: 1,
+                          indent: 48,
+                          endIndent: 8,
+                          color: colors.outlineVariant,
+                        ),
+                      ],
                       ListTile(
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 8,

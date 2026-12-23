@@ -4,6 +4,8 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
     <string>扫描羽铃一次性配对码，连接你的服务器。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>从你选择的图片中识别羽铃配对二维码。</string>
     <key>UIBackgroundModes</key>
     <array><string>remote-notification</string></array>
     <key>CFBundleDevelopmentRegion</key>

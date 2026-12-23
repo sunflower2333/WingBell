@@ -89,12 +89,45 @@ jobs:
           FIREBASE_IOS_APP_ID: ${{ secrets.FIREBASE_IOS_APP_ID }}
           FIREBASE_IOS_API_KEY: ${{ secrets.FIREBASE_IOS_API_KEY }}
         run: dart tool/client_settings.dart
-      - name: Package Android test APK
+      - name: Package Android APKs
         if: runner.os == 'Linux'
+        env:
+          WINGBELL_RELEASE_APKS: 'true'
         run: |
-          flutter build apk --release --no-pub --dart-define-from-file=client.json
+          flutter build apk --release --no-pub --target-platform=android-arm64,android-x64 --dart-define-from-file=client.json
           mkdir -p out
-          cp build/app/outputs/flutter-apk/app-release.apk out/WingBell.apk
+          apk=build/app/outputs/flutter-apk
+          cp "$apk/app-arm64-v8a-release.apk" out/wingbell_arm64.apk
+          cp "$apk/app-x86_64-release.apk" out/wingbell_x86-64.apk
+          cp "$apk/app-release.apk" out/wingbell_generic.apk
+          check_abis() {
+            actual=$(unzip -Z1 "out/wingbell_$1.apk" | awk -F/ '$1 == "lib" {print $2}' | sort -u | paste -sd, -)
+            test "$actual" = "$2" || { echo "Unexpected ABIs in $1: $actual"; exit 1; }
+          }
+          check_abis arm64 arm64-v8a
+          check_abis x86-64 x86_64
+          check_abis generic arm64-v8a,x86_64
+      - name: Sign and verify Android release APKs
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && github.repository == 'sunflower2333/WingBell'
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.WINGBELL_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.WINGBELL_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/wingbell.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "${KEYSTORE_BASE64:?Missing Android signing key}" | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          expected=03b2605eaec1075bee6af47baab14ce4ef7aff6b195df77a53b949b49f247236
+          for apk in out/wingbell_*.apk; do
+            "$signer" sign --ks "$keystore" --ks-key-alias wingbell \
+              --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+              --v4-signing-enabled false "$apk"
+            "$signer" verify --print-certs "$apk" | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
+          done
       - name: Package unsigned iOS device application
         if: runner.os == 'macOS'
         run: |
@@ -102,7 +135,7 @@ jobs:
           mkdir -p out
           ditto -c -k --keepParent build/ios/iphoneos/Runner.app out/WingBell-ios-unsigned.zip
       - name: Record checksums
-        run: cd out && shasum -a 256 WingBell* > SHA256SUMS
+        run: cd out && shasum -a 256 * > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: WingBell-${{ matrix.platform }}

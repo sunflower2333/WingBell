@@ -1,17 +1,17 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'inbox.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'key_manager.dart';
 import 'user_manager.dart';
 import 'about.dart';
+import 'app_update.dart';
 import 'feather_bell.dart';
+import 'pairing_scanner.dart';
 import 'server_update.dart';
 import 'live.dart';
 
@@ -85,7 +85,9 @@ class WingBell extends StatefulWidget {
     this.initial,
     this.palette,
     this.showSetup = false,
+    this.updates,
   });
+  final AppUpdates? updates;
   final bool showSetup;
   final SystemPalette? palette;
   final Inbox? initial;
@@ -95,6 +97,7 @@ class WingBell extends StatefulWidget {
 
 class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   late Inbox? box;
+  late final updates = widget.updates ?? AppUpdates();
   late bool setup = widget.showSetup && widget.initial == null;
 
   void acceptDevice(Inbox next) {
@@ -161,6 +164,9 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     box = widget.initial ?? Inbox.empty();
     box?.start();
+    if (Platform.isAndroid || Platform.isIOS || widget.updates != null) {
+      updates.check();
+    }
     if (Platform.isAndroid) {
       taps.setMethodCallHandler((call) async {
         if (call.method == 'open') await openQuestion();
@@ -175,6 +181,7 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (Platform.isAndroid) taps.setMethodCallHandler(null);
+    updates.dispose();
     box?.dispose();
     super.dispose();
   }
@@ -183,6 +190,9 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       refreshPalette();
+      if (Platform.isAndroid || Platform.isIOS || widget.updates != null) {
+        updates.check();
+      }
       box?.start();
     }
     if (state == AppLifecycleState.paused) box?.background();
@@ -217,6 +227,7 @@ class _WingBellState extends State<WingBell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => MaterialApp(
     navigatorKey: navigator,
+    builder: (_, child) => UpdateScope(notifier: updates, child: child!),
     title: '羽铃',
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN')],
@@ -239,12 +250,14 @@ class PairView extends StatefulWidget {
   const PairView({
     super.key,
     required this.previous,
+    this.confirmReplacement,
     this.onSkip,
     this.onPaired,
   });
   final VoidCallback? onSkip;
   final ValueChanged<Inbox>? onPaired;
   final Inbox previous;
+  final Future<bool> Function()? confirmReplacement;
   @override
   State<PairView> createState() => _PairViewState();
 }
@@ -264,28 +277,18 @@ class _PairViewState extends State<PairView> {
   }
 
   Future<void> scan() async {
-    if (!await Permission.camera.request().isGranted) {
-      if (mounted) setState(() => error = '请允许相机权限，或手动输入配对码');
-      return;
-    }
-    if (!mounted) return;
-    final raw = await Navigator.push<String>(
+    FocusScope.of(context).unfocus();
+    final invite = await Navigator.push<PairingInvite>(
       context,
-      MaterialPageRoute(builder: (_) => const ScanView()),
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => const ScanView(),
+      ),
     );
-    if (raw == null || !mounted) return;
-    try {
-      final p = jsonDecode(raw);
-      final host = serverUri(p['url']);
-      if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(p['code'])) {
-        throw const FormatException();
-      }
-      server.text = host.toString();
-      code.text = p['code'];
-      setState(() => error = null);
-    } on Object {
-      setState(() => error = '无法识别配对码');
-    }
+    if (invite == null || !mounted) return;
+    server.text = invite.server.toString();
+    code.text = invite.code;
+    setState(() => error = null);
   }
 
   Future<void> submit() async {
@@ -295,6 +298,17 @@ class _PairViewState extends State<PairView> {
     });
     try {
       if (name.text.trim().isEmpty) throw const FormatException();
+      if (widget.previous.paired) {
+        // Opening the scanner or canceling photo selection must keep the session.
+        serverUri(server.text);
+        if (!validPairingCode(code.text.trim())) throw const FormatException();
+        final confirmed = await widget.confirmReplacement?.call();
+        if (!mounted) return;
+        if (confirmed != true) {
+          setState(() => busy = false);
+          return;
+        }
+      }
       final b = await Inbox.pair(
         server.text,
         code.text,
@@ -438,33 +452,6 @@ class _PairViewState extends State<PairView> {
       ),
     );
   }
-}
-
-class ScanView extends StatefulWidget {
-  const ScanView({super.key});
-  @override
-  State<ScanView> createState() => _ScanViewState();
-}
-
-class _ScanViewState extends State<ScanView> {
-  bool done = false;
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('扫描配对二维码')),
-    body: MobileScanner(
-      onDetect: (capture) {
-        for (final bar in capture.barcodes) {
-          if (!done &&
-              bar.rawValue != null &&
-              bar.format == BarcodeFormat.qrCode) {
-            done = true;
-            Navigator.pop(context, bar.rawValue);
-            return;
-          }
-        }
-      },
-    ),
-  );
 }
 
 String timeLabel(int ts) {
@@ -699,11 +686,15 @@ class _MailState extends State<Mail> {
   }
 
   Future<void> pairDevice() async {
-    if (box.paired && !await unlink(replacing: true)) return;
-    if (!mounted) return;
     final next = await Navigator.push<Inbox>(
       context,
-      MaterialPageRoute(builder: (_) => PairView(previous: box)),
+      MaterialPageRoute(
+        builder:
+            (_) => PairView(
+              previous: box,
+              confirmReplacement: () => unlink(replacing: true),
+            ),
+      ),
     );
     if (next != null && mounted) {
       Navigator.popUntil(context, (route) => route.isFirst);
@@ -733,7 +724,7 @@ class _MailState extends State<Mail> {
             title: Text(replacing ? '重新配对？' : '解除配对？'),
             content: Text(
               replacing
-                  ? '将先解除当前配对，再连接其他服务器。本机历史消息会保留。'
+                  ? '将先解除当前配对，再使用新配对码连接服务器。本机历史消息会保留。'
                   : '将停止接收新消息。已保存在本机的消息仍可查看、搜索和删除。',
             ),
             actions: [
@@ -743,7 +734,7 @@ class _MailState extends State<Mail> {
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(c, true),
-                child: const Text('解除配对'),
+                child: Text(replacing ? '继续配对' : '解除配对'),
               ),
             ],
           ),
@@ -988,7 +979,7 @@ class _MailState extends State<Mail> {
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
                 title: const Text('关于'),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: const UpdateHint(chevron: true),
                 onTap:
                     () => Navigator.push(
                       context,
@@ -1134,6 +1125,7 @@ class _MailState extends State<Mail> {
                 ),
                 leading: const Icon(Icons.tune_rounded),
                 title: const Text('设置'),
+                trailing: const UpdateHint(),
                 subtitle: Text(
                   !box.paired
                       ? '未配对'

@@ -16,6 +16,7 @@ dependencies:
   flutter_secure_storage: ^9.2.4
   flutter_markdown: 0.7.7+1
   mobile_scanner: 6.0.11
+  image_picker: ^1.1.2
   vivo_push: 0.0.5
   honor_push: 0.0.1
   mi_push: 0.0.2
@@ -29,6 +30,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  image_picker_platform_interface: ^2.11.1
 flutter:
   uses-material-design: true
   assets:

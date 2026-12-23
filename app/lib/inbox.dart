@@ -32,6 +32,8 @@ Uri serverUri(String raw) {
   return u;
 }
 
+bool validPairingCode(String code) => RegExp(r'^[a-f0-9]{32}$').hasMatch(code);
+
 class ApiError implements Exception {
   final int status;
   ApiError(this.status);
@@ -158,7 +160,7 @@ class Inbox extends ChangeNotifier {
   ) async {
     final api = Api(serverUri(url));
     try {
-      if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(code.trim())) {
+      if (!validPairingCode(code.trim())) {
         throw const FormatException();
       }
       final Json s = await api.call('POST', '/v1/pair', {
