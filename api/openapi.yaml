@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: WingBell personal inbox
-  version: 0.1.1
+  version: 0.1.2
   description: Each key can deliver only to devices paired to its user. Device credentials cannot send messages.
 servers:
   - url: https://push.example.com
