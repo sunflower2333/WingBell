@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:wingbell/about.dart';
+import 'package:wingbell/chat_composer.dart';
 import 'package:wingbell/device_manager.dart';
 import 'package:wingbell/user_manager.dart';
 import 'package:wingbell/feather_bell.dart';
@@ -25,11 +26,29 @@ class _Api extends Api {
   Json? sent;
   Completer<void>? replyGate;
   final devices = <Json>[];
+  final groups = <Json>[];
+  bool supportsGroups = true;
   final calls = <String>[];
 
   @override
   Future<dynamic> call(String method, String path, [Json? body]) async {
     calls.add('$method $path');
+    if (path == '/v1/peer-groups' || path == '/v1/peer-groups/g1') {
+      if (!supportsGroups) throw ApiError(404);
+      if (method == 'GET') return List<Json>.of(groups);
+      groups.clear();
+      if (method == 'DELETE') return null;
+      groups.add({
+        'id': 'g1',
+        'name': body!['name'],
+        'created': now,
+        'members': [
+          for (final id in body['message_ids'])
+            {'message_id': id, 'channel': 'Session $id', 'ref': 'ref-$id'},
+        ],
+      });
+      return groups.single;
+    }
     if (method == 'GET' &&
         (path == '/v1/me/devices' || path == '/v1/admin/users/user/devices')) {
       return List<Json>.of(devices);
@@ -68,9 +87,12 @@ class _Inbox extends Inbox {
 
 class _RefreshInbox extends _Inbox {
   int refreshes = 0;
+  Completer<bool>? gate;
   @override
-  Future<void> sync() async {
+  Future<bool> sync() async {
     refreshes++;
+    if (gate != null) return gate!.future;
+    return true;
   }
 }
 
@@ -143,6 +165,69 @@ class _AdminInbox extends _MemberInbox {
 }
 
 void main() {
+  testWidgets(
+    'Create, open, rename and dissolve a chat from selected sessions',
+    (tester) async {
+      final box = _Inbox();
+      final api = box.api as _Api;
+      for (final id in [1, 2, 3]) {
+        box.items.add({
+          'id': id,
+          'title': 'Message $id',
+          'channel': 'Session $id',
+          'body': 'Ready',
+          'created': now - id,
+          'expires': now + 100,
+          'avatar_ref': 'ref-$id',
+        });
+      }
+      await tester.pumpWidget(MaterialApp(home: Mail(box: box)));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder item) async {
+        await tester.ensureVisible(item.last);
+        await tester.tap(item.last);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.longPress(find.text('Session 1'));
+      await tester.pumpAndSettle();
+      await tap(find.text('Session 2'));
+      await tap(find.byTooltip('所选会话菜单'));
+      await tap(find.text('创建群聊'));
+      expect(find.text('群成员 · 已选 2'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), ' Build ');
+      await tester.pumpAndSettle();
+      await tap(find.text('创建'));
+      expect(
+        api.groups.single['members'].map((m) => m['message_id']),
+        unorderedEquals([1, 2]),
+      );
+      expect(find.text('Build'), findsWidgets);
+      expect(find.text('群聊已创建'), findsOneWidget);
+      await tap(find.byTooltip('会话菜单'));
+      await tap(find.text('管理群聊'));
+      await tester.enterText(find.byType(TextFormField), 'Review');
+      await tap(find.text('Session 3'));
+      await tap(find.text('保存'));
+      expect(api.groups.single['members'], hasLength(3));
+      expect(find.text('Review'), findsWidgets);
+      await tap(find.byTooltip('会话菜单'));
+      await tap(find.text('管理群聊'));
+      await tap(find.text('解散群聊'));
+      await tap(find.text('确认解散'));
+      expect(api.groups, isEmpty);
+      expect(find.text('Session 1'), findsOneWidget);
+      expect(
+        api.calls,
+        containsAllInOrder([
+          'POST /v1/peer-groups',
+          'PUT /v1/peer-groups/g1',
+          'DELETE /v1/peer-groups/g1',
+        ]),
+      );
+    },
+  );
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
     'Retiring a replaced pairing cannot overwrite the new session',
@@ -480,9 +565,24 @@ void main() {
         {'channel': 'APK', 'id': 1, 'created': 10},
         {'channel': 'APK', 'id': 5, 'created': 20},
       ]);
-      expect(groups.keys.toList(), ['APK', 'FA']);
-      expect(groups['APK']!.map((e) => e['id']), [5, 1]);
-      expect(groups['FA']!.length, 1);
+      expect(groups.values.map((rows) => channelOf(rows.first)), ['APK', 'FA']);
+      expect(groups.values.first.map((e) => e['id']), [5, 1]);
+      expect(groups.values.last.length, 1);
+    },
+  );
+
+  test(
+    'Peer threads group both directions separately from same-name channels',
+    () {
+      const base = {'channel': 'Builder ↔ Reviewer', 'created': 10};
+      final groups = sessionGroups([
+        {...base, 'id': 1, 'peer_thread': 'one', 'title': 'Builder → Reviewer'},
+        {...base, 'id': 2, 'peer_thread': 'one', 'title': 'Reviewer → Builder'},
+        {...base, 'id': 3, 'peer_thread': 'two'},
+        {...base, 'id': 4},
+      ]);
+      expect(groups, hasLength(3));
+      expect(groups.values.last.map((row) => row['id']), [2, 1]);
     },
   );
 
@@ -571,6 +671,81 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final size in [const Size(360, 800), const Size(1080, 740)]) {
+    testWidgets('Mark selected conversations read from the list at $size', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final box = _RefreshInbox();
+      addTearDown(box.dispose);
+      for (var i = 1; i <= 5; i++) {
+        box.items.add({
+          'id': i,
+          'created': now - i,
+          'expires': now + 3600,
+          'channel': i == 4 ? 'Team' : 'Build',
+          if (i == 4) 'peer_thread': 'team',
+          if (i != 4) 'avatar_ref': i == 5 ? 'other' : 'builder',
+          'title': 'Message $i',
+          'body': 'Summary',
+          'read': i == 3,
+          if (i == 1) 'display': 'question',
+        });
+      }
+      await tester.pumpWidget(MaterialApp(home: Mail(box: box)));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      final menu = find.byTooltip('所选会话菜单');
+      final builder = find.byKey(const ValueKey('ref/builder'));
+      final other = find.byKey(const ValueKey('ref/other'));
+      await tester.longPress(builder);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.more_vert_rounded), findsOneWidget);
+      expect(find.byTooltip('全选'), findsNothing);
+      await tap(find.text('Team'));
+      await tap(menu);
+      expect(find.text('创建群聊'), findsNothing);
+      await tap(find.text('标为已读'));
+      expect(menu, findsNothing);
+      expect(find.byType(ConversationRow), findsNWidgets(3));
+      expect(tester.widget<ConversationRow>(builder).unread, 0);
+      expect(tester.widget<ConversationRow>(other).unread, 1);
+      expect(box.items.map((m) => m['read']), [true, true, true, true, false]);
+      expect(box.items.first['answered'], isNot(true));
+      expect(box.cache!['pending'], {'1': 'read', '2': 'read', '4': 'read'});
+      expect(box.refreshes, 1);
+
+      await tester.longPress(builder);
+      await tester.pumpAndSettle();
+      await tap(menu);
+      expect(find.text('创建群聊'), findsOneWidget);
+      expect(
+        tester
+            .widget<MenuItemButton>(find.widgetWithText(MenuItemButton, '标为已读'))
+            .onPressed,
+        isNull,
+      );
+      await tap(find.text('全选'));
+      await tap(menu);
+      await tap(find.text('取消全选'));
+      expect(menu, findsNothing);
+      await tester.longPress(other);
+      await tester.pumpAndSettle();
+      await tap(menu);
+      await tap(find.text('标为已读'));
+      expect(box.items.every((m) => m['read'] == true), isTrue);
+      expect(box.refreshes, 2);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Switch sessions, search, delete and undo inside a session', (
     tester,
@@ -668,12 +843,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.byType(AppBar), findsNothing);
-      expect(find.byTooltip('删除所选会话'), findsOneWidget);
+      expect(find.byTooltip('所选会话菜单'), findsOneWidget);
+      expect(find.text('删除'), findsNothing);
+    }
+
+    Future<void> requestDeletion() async {
+      await tester.tap(find.byTooltip('所选会话菜单'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
     }
 
     Future<void> confirm(String action) async {
-      await tester.tap(find.byTooltip('删除所选会话'));
-      await tester.pumpAndSettle();
+      await requestDeletion();
       await tester.tap(find.text(action));
       await tester.pumpAndSettle();
     }
@@ -685,6 +867,12 @@ void main() {
     expect(box.items.single['channel'], 'Other');
     expect(box.cache!['items'], hasLength(1));
     expect(find.text('Other'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('已删除 1 个会话'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.text('撤销')).dy,
+      lessThan(tester.getTopLeft(find.text('Other')).dy),
+    );
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(find.text('Current'), findsOneWidget);
@@ -700,8 +888,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(box.items, hasLength(3));
     await selectConversation('Current');
-    await tester.tap(find.byTooltip('删除所选会话'));
-    await tester.pumpAndSettle();
+    await requestDeletion();
     box.items.insert(0, {
       ...box.items.first,
       'id': 4,
@@ -711,6 +898,17 @@ void main() {
     await tester.tap(find.text('删除会话'));
     await tester.pumpAndSettle();
     expect(box.items.map((m) => m['id']), unorderedEquals([4, 1]));
+    await tester.drag(find.text('已删除 1 个会话'), const Offset(240, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('撤销'), findsNothing);
+    expect(box.items.map((m) => m['id']), unorderedEquals([4, 1]));
+    await selectConversation('Other');
+    await confirm('删除会话');
+    final position = tester.getCenter(find.text('Current'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('撤销'), findsNothing);
+    expect(tester.getCenter(find.text('Current')), position);
   });
 
   test('Live updates replace one task without leaking private content', () {
@@ -942,6 +1140,117 @@ void main() {
     await tester.pumpAndSettle();
     expect(box.refreshes, 1);
   });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets('Pull up at the latest message to refresh on $platform', (
+      tester,
+    ) async {
+      final box = _RefreshInbox()..gate = Completer<bool>();
+      addTearDown(box.dispose);
+      box.items.add({
+        'id': 1,
+        'channel': 'Build',
+        'title': 'Ready',
+        'body': 'The build passed.',
+        'created': now,
+        'expires': now + 600,
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: platform),
+          home: Mail(box: box),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Build'));
+      await tester.pumpAndSettle();
+      final latest = find.text('Ready');
+      final position = tester.getCenter(latest);
+      Future<void> settleSpring() => tester.pumpAndSettle(
+        const Duration(milliseconds: 50),
+        EnginePhase.sendSemanticsUpdate,
+        const Duration(seconds: 4),
+      );
+      final card = find
+          .ancestor(of: latest, matching: find.byType(Material))
+          .first;
+      final composer = find.byType(ChatComposer);
+      final dockTop = tester.getTopLeft(composer).dy;
+      double gap() => dockTop - tester.getBottomLeft(card).dy;
+      final idle = gap();
+      expect(idle, inInclusiveRange(10, 24));
+      expect(find.text('已到最新'), findsNothing);
+      await tester.drag(latest, const Offset(0, 260));
+      await settleSpring();
+      await tester.drag(latest, const Offset(0, -32));
+      await settleSpring();
+      expect(box.refreshes, 0);
+      final gesture = await tester.startGesture(position);
+      await gesture.moveBy(const Offset(0, -25));
+      await gesture.moveBy(const Offset(0, -185));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.text('松开刷新'), findsOneWidget);
+      expect(gap(), greaterThan(idle + 48));
+      expect(tester.getTopLeft(composer).dy, closeTo(dockTop, 0.5));
+      final hint = tester.getRect(find.text('松开刷新'));
+      expect(hint.top, greaterThan(tester.getBottomLeft(card).dy));
+      expect(hint.bottom, lessThan(dockTop));
+      final extended = gap();
+      expect(box.refreshes, 0);
+      await gesture.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(gap(), inExclusiveRange(idle, extended));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(box.refreshes, 1);
+      // The first bounce stops at a dedicated refresh row, even on slow sync.
+      final held = gap();
+      expect(held, inExclusiveRange(idle + 30, extended));
+      expect(tester.getTopLeft(composer).dy, closeTo(dockTop, 0.5));
+      expect(find.text('正在刷新'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      final loading = tester.getRect(find.text('正在刷新'));
+      expect(loading.top, greaterThan(tester.getBottomLeft(card).dy + 10));
+      expect(loading.bottom, lessThan(dockTop - 10));
+      await tester.pump(const Duration(seconds: 2));
+      expect(gap(), closeTo(held, 1));
+      await tester.drag(latest, const Offset(0, -220));
+      await tester.pump();
+      expect(box.refreshes, 1);
+      await tester.pump(const Duration(milliseconds: 600));
+      box.gate!.complete(true);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('已到最新'), findsOneWidget);
+      expect(find.text('正在刷新'), findsNothing);
+      expect(gap(), closeTo(held, 1));
+      await tester.pump(const Duration(milliseconds: 850));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(gap(), closeTo(held, 1));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump();
+      expect(find.text('已到最新'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 65));
+      expect(gap(), inExclusiveRange(idle, held));
+      await settleSpring();
+      expect(find.text('已到最新'), findsNothing);
+      expect(gap(), closeTo(idle, 1));
+      expect(tester.getCenter(latest).dy, closeTo(position.dy, 1));
+      box.gate = Completer<bool>()..complete(false);
+      await tester.drag(latest, const Offset(0, -220));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      await settleSpring();
+      expect(find.text('刷新失败，请重试'), findsOneWidget);
+      expect(find.text('已到最新'), findsNothing);
+      expect(gap(), closeTo(held, 1));
+      await tester.pump(const Duration(seconds: 2));
+      await settleSpring();
+      expect(find.text('刷新失败，请重试'), findsNothing);
+      expect(gap(), closeTo(idle, 1));
+    });
+  }
 
   testWidgets('Start on inbox and pair from settings with a single form', (
     tester,

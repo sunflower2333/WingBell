@@ -33,7 +33,9 @@ func (b *Bell) register(info keyInfo, digest, user string) {
 	if info.Legacy {
 		owner = info.Name
 	}
-	b.keys[digest] = &apiKey{info, user, owner, rate.NewLimiter(2, 20), b.mcpHandler(user, owner)}
+	key := &apiKey{keyInfo: info, user: user, owner: owner, limit: rate.NewLimiter(2, 20)}
+	key.handler = b.mcpHandler(key, digest)
+	b.keys[digest] = key
 }
 
 func (b *Bell) loadKeys(agents map[string]string) error {
@@ -131,6 +133,8 @@ func (b *Bell) revokeKey(w http.ResponseWriter, r *http.Request, user string) {
 			return
 		}
 		delete(b.keys, digest)
+		// Recheck both this key and callers waiting for mail from it.
+		b.wakeReaders(user)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

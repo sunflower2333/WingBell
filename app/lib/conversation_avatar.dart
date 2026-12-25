@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 // Avatars are bundled presets or bounded inline thumbnails, never URLs.
-const _symbols = <String, String>{
+const avatarSymbols = <String, String>{
   'robot': '🤖',
   'fox': '🦊',
   'cat': '🐱',
@@ -69,7 +69,7 @@ class _ConversationAvatarState extends State<ConversationAvatar> {
   Widget build(BuildContext context) {
     final size = widget.size;
     final name = widget.name;
-    final preset = _symbols[widget.avatar];
+    final preset = avatarSymbols[widget.avatar];
     final seed = name.runes.fold<int>(0, (hash, c) => (hash * 31 + c) & 0xffff);
     final primary = HSLColor.fromColor(Theme.of(context).colorScheme.primary);
     final hue =

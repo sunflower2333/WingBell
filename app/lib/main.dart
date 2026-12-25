@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -8,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'about.dart';
 import 'app_update.dart';
+import 'chat_composer.dart';
 import 'conversation.dart';
 import 'conversation_avatar.dart';
 import 'device_manager.dart';
@@ -19,6 +21,7 @@ import 'live.dart';
 import 'message_markdown.dart';
 import 'message_thread.dart';
 import 'pairing_scanner.dart';
+import 'peer_groups.dart';
 import 'reply_bar.dart';
 import 'server_update.dart';
 import 'user_manager.dart';
@@ -562,6 +565,7 @@ class _MailState extends State<Mail> {
   }
 
   void _resetSearch() {
+    _reading = null;
     search = false;
     query = '';
     _searchDay = null;
@@ -601,14 +605,22 @@ class _MailState extends State<Mail> {
   Inbox get box => widget.box;
   final _selected = <int>{};
   final _sessions = <String>{};
+  final _drafts = <String, ChatDraft>{};
   final _searchText = TextEditingController();
+  Timer? _undoTimer;
+  VoidCallback? _undo;
+  String _undoLabel = '';
   int? replying;
   int? anchor;
+  int? _reading;
 
   @override
   void didUpdateWidget(Mail oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.box != box) {
+      _drafts.clear();
+      _undoTimer?.cancel();
+      _undo = null;
       tab = 0;
       _selected.clear();
       _sessions.clear();
@@ -639,7 +651,7 @@ class _MailState extends State<Mail> {
       _sessions.clear();
       _resetSearch();
       tab = 0;
-      session = channelOf(item);
+      session = sessionIdOf(item);
       anchor = item['id'];
       replying = item['answered'] == true ? null : anchor;
     });
@@ -647,6 +659,7 @@ class _MailState extends State<Mail> {
 
   @override
   void dispose() {
+    _undoTimer?.cancel();
     _searchText.dispose();
     super.dispose();
   }
@@ -658,6 +671,25 @@ class _MailState extends State<Mail> {
     setState(() {
       if (!_selected.add(id)) _selected.remove(id);
     });
+  }
+
+  String _roomTitle(String key, List<Json> rows) =>
+      box.chatGroups[key]?['name'] ?? sessionLabel(channelOf(rows.first));
+
+  Future<void> _group([Json? group]) async {
+    final source = box;
+    final result = await editGroup(
+      context,
+      source,
+      selected: _sessions.toSet(),
+      group: group,
+    );
+    if (!mounted || source != box || result == null) return;
+    if (result.isEmpty) {
+      switchTab(0);
+    } else {
+      selectSession(result);
+    }
   }
 
   void toggleSession(String name) {
@@ -686,7 +718,7 @@ class _MailState extends State<Mail> {
         for (final m in groups[name]!) m['id'] as int,
     };
     final description = names.length == 1
-        ? '「${sessionLabel(names.single)}」'
+        ? '「${_roomTitle(names.single, groups[names.single]!)}」'
         : '这 ${names.length} 个会话';
     final cs = Theme.of(context).colorScheme;
     final confirmed = await showDialog<bool>(
@@ -712,63 +744,124 @@ class _MailState extends State<Mail> {
     );
     if (!mounted || box != source || confirmed != true) return;
     clearSelection();
-    await deleteMessages(ids);
+    await deleteMessages(ids, sessions: names.length);
   }
 
-  Future<void> deleteMessages(Set<int> ids) async {
+  void _hideUndo() {
+    _undoTimer?.cancel();
+    if (_undo != null) setState(() => _undo = null);
+  }
+
+  Future<void> deleteMessages(Set<int> ids, {int? sessions}) async {
+    final source = box;
     final previous = session;
     final messenger = ScaffoldMessenger.of(context);
-    messenger.clearSnackBars();
+    _hideUndo();
     try {
-      final removed = await box.removeLocal(ids);
-      if (!mounted) return;
-      final groups = sessionGroups(box.items);
+      final removed = await source.removeLocal(ids);
+      if (!mounted || box != source) return;
+      final groups = sessionGroups(box.items, box.chatGroups);
       final fallback = groups.containsKey(previous) ? previous : null;
       if (removed.isEmpty) {
         messenger.showSnackBar(const SnackBar(content: Text('消息已更新或已移除')));
         return;
       }
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('已从本机删除 ${removed.length} 条消息'),
-          duration: const Duration(seconds: 6),
-          action: SnackBarAction(
-            label: '撤销',
-            onPressed: () async {
-              if (!mounted) return;
-              try {
-                final restored = await box.restoreLocal(removed);
-                if (mounted &&
-                    restored > 0 &&
-                    previous != fallback &&
-                    tab == 0 &&
-                    session == fallback &&
-                    !search &&
-                    _selected.isEmpty &&
-                    sessionGroups(box.items).containsKey(previous)) {
-                  setState(() => session = previous);
-                }
-                if (mounted && restored < removed.length) {
-                  messenger.showSnackBar(
-                    const SnackBar(content: Text('部分消息已过期或已有新进度')),
-                  );
-                }
-              } on FileSystemException {
-                if (mounted) {
-                  messenger.showSnackBar(
-                    const SnackBar(content: Text('恢复失败，请检查存储空间')),
-                  );
-                }
-              }
-            },
-          ),
-        ),
-      );
+      Future<void> restore() async {
+        if (!mounted || box != source || _undo != restore) return;
+        _hideUndo();
+        try {
+          final restored = await source.restoreLocal(removed);
+          if (!mounted || box != source) return;
+          if (restored > 0 &&
+              previous != fallback &&
+              tab == 0 &&
+              session == fallback &&
+              !search &&
+              _selected.isEmpty &&
+              sessionGroups(box.items, box.chatGroups).containsKey(previous)) {
+            setState(() => session = previous);
+          }
+          if (restored < removed.length) {
+            messenger.showSnackBar(
+              const SnackBar(content: Text('部分消息已过期或已有新进度')),
+            );
+          }
+        } on FileSystemException {
+          if (mounted && box == source) {
+            messenger.showSnackBar(
+              const SnackBar(content: Text('恢复失败，请检查存储空间')),
+            );
+          }
+        }
+      }
+
+      _undoTimer?.cancel();
+      setState(() {
+        _undo = restore;
+        _undoLabel = sessions == null
+            ? '已删除 ${removed.length} 条消息'
+            : '已删除 $sessions 个会话';
+      });
+      if (!MediaQuery.accessibleNavigationOf(context)) {
+        _undoTimer = Timer(const Duration(seconds: 4), _hideUndo);
+      }
     } on FileSystemException {
-      if (mounted) {
+      if (mounted && box == source) {
         messenger.showSnackBar(const SnackBar(content: Text('删除失败，请检查存储空间')));
       }
     }
+  }
+
+  Widget? _undoNotice(ColorScheme colors) {
+    final undo = _undo;
+    if (undo == null) return null;
+    final pill = Material(
+      color: colors.inverseSurface,
+      elevation: 3,
+      shape: const StadiumBorder(),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 16, right: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                _undoLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: colors.onInverseSurface),
+              ),
+            ),
+            TextButton(
+              onPressed: undo,
+              style: TextButton.styleFrom(
+                foregroundColor: colors.inversePrimary,
+              ),
+              child: const Text('撤销'),
+            ),
+          ],
+        ),
+      ),
+    );
+    return Dismissible(
+      key: ObjectKey(undo),
+      resizeDuration: null,
+      onDismissed: (_) {
+        if (_undo == undo) _hideUndo();
+      },
+      child: Semantics(
+        liveRegion: true,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          builder: (_, t, child) => Opacity(opacity: t, child: child),
+          child: pill,
+        ),
+      ),
+    );
   }
 
   void open(Json m) {
@@ -776,47 +869,58 @@ class _MailState extends State<Mail> {
       showQuestion(m, fromList: true);
       return;
     }
+    FocusScope.of(context).unfocus();
+    setState(() => _reading = m['id']);
     box.read(m);
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => Scaffold(
-          body: GlassChrome(
-            title: sessionLabel(channelOf(m)),
-            leading: chromeButton(
-              Icons.arrow_back_rounded,
-              '返回',
-              () => Navigator.pop(context),
-            ),
-            content: (insets) => Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: ListView(
-                  padding: insets + const EdgeInsets.fromLTRB(22, 18, 22, 32),
-                  children: [
-                    Text(
-                      m['title'],
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      timeLabel(m['created']),
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const Divider(height: 36),
-                    MessageMarkdown(m['body'], image: m['image_base64']),
-                  ],
-                ),
-              ),
+  }
+
+  void _closeMessage() => setState(() => _reading = null);
+
+  Widget _messageBody(
+    BuildContext context,
+    Json m,
+    EdgeInsets insets,
+  ) => Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760),
+      child: ListView(
+        key: ValueKey(m['id']),
+        primary: false,
+        padding: insets + const EdgeInsets.fromLTRB(22, 18, 22, 32),
+        children: [
+          if (m['peer_from'] != null) PeerMessageHeader(box: box, message: m),
+          Text(
+            m['peer_subject'] ?? m['title'],
+            style: Theme.of(
+              context,
+            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            timeLabel(m['created']),
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
-        ),
+          const Divider(height: 36),
+          if (m['mentions'] case final List names when names.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                names.map((name) => '@$name').join('  '),
+                style: TextStyle(color: Theme.of(context).colorScheme.primary),
+              ),
+            ),
+          if (m['quote'] case final Json quote)
+            QuotePreview(
+              author: quote['author'] == 'user' ? '我' : quote['author'],
+              text: quote['text'],
+            ),
+          MessageMarkdown(m['body'], image: m['image_base64']),
+        ],
       ),
-    );
-  }
+    ),
+  );
 
   Future<void> pairDevice() async {
     final next = await Navigator.push<Inbox>(
@@ -1155,31 +1259,62 @@ class _MailState extends State<Mail> {
     if (groups.isEmpty) return timeline(context, const [], insets);
     final cs = Theme.of(context).colorScheme;
     final names = groups.keys.toList();
+    bool highlighted(int index) => _sessions.isEmpty
+        ? names[index] == session
+        : _sessions.contains(names[index]);
+    bool joined(int index) =>
+        index >= 0 &&
+        index + 1 < names.length &&
+        highlighted(index) &&
+        highlighted(index + 1);
+
     final list = ListView.separated(
       key: const PageStorageKey('conversations'),
       padding: insets + const EdgeInsets.fromLTRB(8, 6, 8, 14),
       physics: const AlwaysScrollableScrollPhysics(),
       itemCount: names.length,
-      separatorBuilder: (_, index) => Divider(
-        height: 1,
-        indent: 82,
-        endIndent: 16,
-        color: cs.outlineVariant.withValues(alpha: .55),
-      ),
+      separatorBuilder: (_, index) {
+        // Preserve row positions as selection changes. The outer rounded
+        // edges of a highlighted block don't need an inset rule.
+        if (highlighted(index) != highlighted(index + 1)) {
+          return const SizedBox(height: 1);
+        }
+        if (highlighted(index)) {
+          return Divider(
+            height: 1,
+            thickness: 1,
+            color: Color.alphaBlend(
+              cs.onSecondaryContainer.withValues(alpha: .12),
+              ConversationRow.selectionColor(cs),
+            ),
+          );
+        }
+        return Divider(
+          height: 1,
+          indent: 82,
+          endIndent: 16,
+          color: cs.outlineVariant.withValues(alpha: .55),
+        );
+      },
       itemBuilder: (context, index) {
         final name = names[index];
         final rows = groups[name]!;
-        final last = rows.first;
+        final last = rows.firstOrNull;
+        final chat = box.chatGroups[name];
+        final isGroup = name.startsWith('peer/');
+        final members = chat?['members'] as List? ?? const [];
         return ConversationRow(
           key: ValueKey(name),
-          name: sessionLabel(name),
-          avatar: box.avatarFor(last),
-          title: last['title'],
-          body: last['body'],
-          time: timeLabel(last['created']),
+          name: _roomTitle(name, rows),
+          avatar: isGroup ? box.groupAvatar(chat) : box.avatarFor(last!),
+          title: last?['title'] ?? '${members.length} 位成员',
+          body: last?['body'] ?? members.map((e) => e['channel']).join('、'),
+          time: timeLabel(last?['created'] ?? chat!['created']),
           unread: rows.where((m) => m['read'] != true).length,
           selected: _sessions.contains(name),
           active: session == name && _sessions.isEmpty,
+          joinPrevious: joined(index - 1),
+          joinNext: joined(index),
           onTap: () =>
               _sessions.isEmpty ? selectSession(name) : toggleSession(name),
           onLongPress: () => toggleSession(name),
@@ -1200,26 +1335,60 @@ class _MailState extends State<Mail> {
     );
   }
 
-  Widget timeline(BuildContext context, List<Json> found, EdgeInsets insets) {
+  Widget timeline(
+    BuildContext context,
+    List<Json> found,
+    EdgeInsets insets, {
+    bool pendingPreview = false,
+  }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final cardColor = cs.brightness == Brightness.dark
         ? cs.surfaceContainerHigh
         : cs.surfaceContainerLowest;
-    final inRoom = session != null;
+    final inRoom = !pendingPreview && session != null;
+    final pageTab = pendingPreview ? 1 : tab;
     final showOrigin = !inRoom;
+    final activeGroup = box.chatGroups[session];
     final today = DateUtils.dateOnly(DateTime.now());
+    final connected = box.connectedDevice && !widget.archived;
+    final hasComposer =
+        inRoom &&
+        connected &&
+        !search &&
+        (!session!.startsWith('peer/') || activeGroup != null);
+    Widget refreshable(Widget child) {
+      if (!connected) return child;
+      if (!inRoom) {
+        return RefreshIndicator(
+          onRefresh: box.sync,
+          edgeOffset: insets.top,
+          child: child,
+        );
+      }
+      if (search) return child;
+      return ThreadRefresh(
+        key: ValueKey(session),
+        onRefresh: box.sync,
+        bottom: insets.bottom,
+        child: child,
+      );
+    }
+
     if (found.isEmpty) {
-      final filtering = query.isNotEmpty || _searchDay != null;
+      final filtering =
+          !pendingPreview && (query.isNotEmpty || _searchDay != null);
       final hint = filtering
           ? (_searchDay == null ? '换个关键词试试' : '更换日期或清除日期筛选')
           : widget.archived
           ? null
+          : activeGroup != null
+          ? (activeGroup['members'] as List).map((m) => m['channel']).join('、')
           : box.connectedDevice
-          ? '下拉刷新'
+          ? (inRoom ? null : '下拉刷新')
           : '配对设备以获取消息';
       final empty = CustomScrollView(
-        key: ValueKey('empty/$tab'),
+        key: ValueKey('empty/$pageTab'),
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         slivers: [
@@ -1233,7 +1402,7 @@ class _MailState extends State<Mail> {
                   Icon(
                     filtering
                         ? Icons.search_off_rounded
-                        : tab == 1
+                        : pageTab == 1
                         ? Icons.done_all_rounded
                         : Icons.inbox_outlined,
                     size: 56,
@@ -1243,8 +1412,10 @@ class _MailState extends State<Mail> {
                   Text(
                     filtering
                         ? '没有找到匹配的消息'
-                        : tab == 1
+                        : pageTab == 1
                         ? '暂无待回复的消息'
+                        : activeGroup != null
+                        ? '群聊已创建'
                         : '暂无会话',
                     style: theme.textTheme.titleMedium,
                   ),
@@ -1261,15 +1432,16 @@ class _MailState extends State<Mail> {
               ),
             ),
           ),
+          if (inRoom) ThreadRefresh.footer,
         ],
       );
-      return box.connectedDevice && !widget.archived
-          ? RefreshIndicator(onRefresh: box.sync, child: empty)
-          : empty;
+      return refreshable(empty);
     }
 
     Widget row(BuildContext context, int i) {
       final m = found[i], isNew = m['read'] != true;
+      final mine = m['from_user'] == true;
+      final mentions = (m['mentions'] as List?) ?? const [];
       final selected = _selected.contains(m['id']);
       final focused = replying == m['id'];
       final expanded = m['display'] == 'question';
@@ -1317,6 +1489,11 @@ class _MailState extends State<Mail> {
                 child: Material(
                   color: highlighted
                       ? cs.secondaryContainer
+                      : m['from_user'] == true
+                      ? Color.alphaBlend(
+                          cs.primary.withValues(alpha: .09),
+                          cardColor,
+                        )
                       : inRoom && cs.brightness == Brightness.dark
                       ? cs.surfaceContainerHighest
                       : cardColor,
@@ -1341,7 +1518,9 @@ class _MailState extends State<Mail> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (showOrigin)
+                          if (m['peer_from'] != null)
+                            PeerMessageHeader(box: box, message: m)
+                          else if (showOrigin)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 8),
                               child: Row(
@@ -1368,7 +1547,9 @@ class _MailState extends State<Mail> {
                               ),
                             ),
                           Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment: mine
+                                ? CrossAxisAlignment.center
+                                : CrossAxisAlignment.start,
                             children: [
                               if (_selected.isNotEmpty) ...[
                                 Icon(
@@ -1383,7 +1564,7 @@ class _MailState extends State<Mail> {
                               ],
                               Expanded(
                                 child: Text(
-                                  m['title'],
+                                  m['peer_subject'] ?? m['title'],
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.titleMedium?.copyWith(
@@ -1392,7 +1573,23 @@ class _MailState extends State<Mail> {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 18),
+                              if (mine) ...[
+                                Icon(
+                                  m['peer_received'] == true
+                                      ? Icons.done_all_rounded
+                                      : Icons.schedule_rounded,
+                                  size: 15,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  m['peer_received'] == true ? '已收到' : '待接收',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ] else
+                                const SizedBox(width: 18),
                               if (isNew && _selected.isEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(
@@ -1409,7 +1606,7 @@ class _MailState extends State<Mail> {
                               if (!isNew || _selected.isNotEmpty)
                                 const SizedBox(width: 13),
                               Padding(
-                                padding: const EdgeInsets.only(top: 4),
+                                padding: EdgeInsets.only(top: mine ? 0 : 4),
                                 child: Text(
                                   time,
                                   style: theme.textTheme.labelMedium?.copyWith(
@@ -1419,6 +1616,25 @@ class _MailState extends State<Mail> {
                               ),
                             ],
                           ),
+                          if (mentions.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                mentions.map((name) => '@$name').join('  '),
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: cs.primary,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          if (m['quote'] case final Json quote)
+                            QuotePreview(
+                              author: quote['author'] == 'user'
+                                  ? '我'
+                                  : quote['author'],
+                              text: quote['text'],
+                            ),
                           Padding(
                             padding: const EdgeInsets.only(top: 8),
                             child: m['image_base64'] != null
@@ -1487,9 +1703,8 @@ class _MailState extends State<Mail> {
       );
     }
 
-    return RefreshIndicator(
-      onRefresh: box.sync,
-      child: Padding(
+    return refreshable(
+      Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: inRoom
             ? MessageThread(
@@ -1497,12 +1712,16 @@ class _MailState extends State<Mail> {
                 items: found,
                 linked: anchor,
                 composing: replying != null,
+                hasComposer: hasComposer,
+                filtering: search,
                 insets: insets,
                 row: row,
               )
             : CustomScrollView(
                 key: PageStorageKey(
-                  'inbox/$session/$tab/$search/$_searchDay/$anchor',
+                  pendingPreview || (pageTab == 1 && !search && anchor == null)
+                      ? 'inbox/pending'
+                      : 'inbox/$session/$pageTab/$search/$_searchDay/$anchor',
                 ),
                 primary: false,
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -1524,7 +1743,7 @@ class _MailState extends State<Mail> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: box,
     builder: (context, _) {
-      final groups = sessionGroups(box.items);
+      final groups = sessionGroups(box.items, box.chatGroups);
       final colors = Theme.of(context).colorScheme;
       final background = colors.brightness == Brightness.dark
           ? colors.surface
@@ -1534,6 +1753,12 @@ class _MailState extends State<Mail> {
         _resetSearch();
       }
       final inRoom = session != null;
+      final canCompose =
+          inRoom &&
+          box.connectedDevice &&
+          !widget.archived &&
+          (!session!.startsWith('peer/') ||
+              box.chatGroups.containsKey(session));
       final overview = tab == 0 && !inRoom && !search;
       final size = MediaQuery.sizeOf(context);
       final wide = size.width >= 840 && size.width > size.height;
@@ -1559,6 +1784,10 @@ class _MailState extends State<Mail> {
                 sessionLabel(channelOf(m)).toLowerCase().contains(query)) ||
             '${m['title']} ${m['body']}'.toLowerCase().contains(query);
       }).toList();
+      final reading = _reading == null
+          ? null
+          : found.where((item) => item['id'] == _reading).firstOrNull;
+      if (reading == null) _reading = null;
       if (anchor != null && !found.any((m) => m['id'] == anchor)) anchor = null;
       final target = found
           .where(
@@ -1590,18 +1819,52 @@ class _MailState extends State<Mail> {
         });
       }
 
-      final selectionActions = <Widget>[
-        chromeButton(
-          all ? Icons.deselect_rounded : Icons.select_all_rounded,
-          all ? '取消全选' : '全选',
-          toggleAll,
-        ),
-        chromeButton(
-          Icons.delete_outline_rounded,
-          choosingSessions ? '删除所选会话' : '删除所选消息',
-          choosingSessions ? () => deleteSessions(groups) : deleteSelected,
-        ),
-      ];
+      final sessionMessages = _sessions.expand((name) => groups[name]!);
+      final selectionActions = choosingSessions
+          ? <Widget>[
+              SessionSelectionMenu(
+                all: all,
+                onToggleAll: toggleAll,
+                onDelete: () => deleteSessions(groups),
+                onCreateGroup:
+                    !widget.archived &&
+                        box.connectedDevice &&
+                        _sessions.every((s) => !s.startsWith('peer/'))
+                    ? () => _group()
+                    : null,
+                onMarkRead: sessionMessages.any((m) => m['read'] != true)
+                    ? () {
+                        box.readAll(sessionMessages);
+                        clearSelection();
+                      }
+                    : null,
+              ),
+            ]
+          : <Widget>[
+              if (canCompose && _selected.length == 1)
+                chromeButton(Icons.format_quote_rounded, '引用消息', () {
+                  final selected = items.firstWhere(
+                    (m) => m['id'] == _selected.single,
+                  );
+                  setState(() {
+                    final draft = _drafts.putIfAbsent(session!, ChatDraft.new);
+                    draft.quote = selected;
+                    replying = null;
+                    _selected.clear();
+                    _resetSearch();
+                  });
+                }),
+              chromeButton(
+                all ? Icons.deselect_rounded : Icons.select_all_rounded,
+                all ? '取消全选' : '全选',
+                toggleAll,
+              ),
+              chromeButton(
+                Icons.delete_outline_rounded,
+                '删除所选消息',
+                deleteSelected,
+              ),
+            ];
       final closeSelection = chromeButton(
         Icons.close_rounded,
         '退出选择',
@@ -1629,19 +1892,28 @@ class _MailState extends State<Mail> {
         });
       }
 
+      final undoNotice = _undoNotice(colors);
+      // Share the title slot when possible. Leave selection and search controls
+      // available while undo is still active.
+      final headerBusy = wide ? choosingSessions : selecting || search;
       final detail = GlassChrome(
+        notice: !wide && !headerBusy ? undoNotice : null,
         key: const ValueKey('reader'),
         hideHeader: wide && overview,
-        title: selectInPanel
+        title: reading != null && !inRoom
+            ? sessionLabel(channelOf(reading))
+            : selectInPanel
             ? (choosingSessions ? '已选 $count 个会话' : '已选 $count 条')
             : tab == 2
             ? '设置'
             : tab == 1
             ? '待回复'
             : inRoom
-            ? sessionLabel(session!)
+            ? _roomTitle(session!, items)
             : title,
-        leading: selectInPanel
+        leading: reading != null
+            ? chromeButton(Icons.arrow_back_rounded, '返回', _closeMessage)
+            : selectInPanel
             ? closeSelection
             : search
             ? chromeButton(Icons.arrow_back_rounded, '关闭搜索', endSearch)
@@ -1652,33 +1924,57 @@ class _MailState extends State<Mail> {
             : backToSettings,
         tab: tab,
         pending: pending.length,
-        page: tab == 2
-            ? 3
-            : tab == 1
-            ? 2
-            : inRoom
-            ? 1
-            : 0,
+        middleTab: (insets) => ColoredBox(
+          color: background,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: timeline(
+                context,
+                [...pending]..sort(recentFirst),
+                insets,
+                pendingPreview: true,
+              ),
+            ),
+          ),
+        ),
+        page: inRoom ? 1 : 0,
         section: session,
-        onSelect: wide || widget.archived || inRoom || selecting || search
+        onSelect:
+            wide ||
+                widget.archived ||
+                inRoom ||
+                selecting ||
+                search ||
+                reading != null
             ? null
             : switchTab,
         onSearch:
-            inRoom || selecting || search || (wide && (overview || tab == 2))
+            reading != null ||
+                inRoom ||
+                selecting ||
+                search ||
+                (wide && (overview || tab == 2))
             ? null
             : () => startSearch(),
         actions: selectInPanel
             ? selectionActions
             : [
-                if (inRoom && !search)
+                if (inRoom && !search && reading == null)
                   ConversationMenu(
+                    onGroup:
+                        !widget.archived &&
+                            box.connectedDevice &&
+                            box.chatGroups.containsKey(session)
+                        ? () => _group(box.chatGroups[session])
+                        : null,
                     onSearch: () => startSearch(),
                     onReadAll: items.any((m) => m['read'] != true)
                         ? () => box.readAll(items)
                         : null,
                   ),
               ],
-        searchField: search && !selecting
+        searchField: search && !selecting && reading == null
             ? MessageSearchField(
                 controller: _searchText,
                 hint: inRoom
@@ -1694,14 +1990,24 @@ class _MailState extends State<Mail> {
               )
             : null,
 
-        reply: target == null
+        reply: reading != null
             ? null
-            : ReplyBar(
+            : target != null
+            ? ReplyBar(
                 key: ValueKey(target['id']),
                 box: box,
                 message: target,
                 onClose: () => setState(() => replying = null),
-              ),
+              )
+            : canCompose && !search && !selecting
+            ? ChatComposer(
+                key: ValueKey('compose/$session'),
+                box: box,
+                source: items.firstOrNull?['id'],
+                draft: _drafts.putIfAbsent(session!, ChatDraft.new),
+                group: box.chatGroups[session],
+              )
+            : null,
         content: (insets) {
           if (tab == 2) return settings(context, insets);
           if (wide && overview) {
@@ -1719,22 +2025,39 @@ class _MailState extends State<Mail> {
                   : timeline(context, found, insets),
             ),
           );
-          if (inRoom) return ConversationCanvas(child: list);
+          final pane = overview
+              ? list
+              : ReaderPane(
+                  key: ValueKey((session, tab, search)),
+                  article: reading == null
+                      ? null
+                      : _messageBody(context, reading, insets),
+                  child: list,
+                );
+          if (inRoom) return ConversationCanvas(child: pane);
           return ColoredBox(
             color: overview && colors.brightness == Brightness.light
                 ? colors.surfaceContainerLowest
                 : background,
-            child: list,
+            child: pane,
           );
         },
       );
       final leftWidth = (size.width * .35).clamp(320.0, 440.0);
       return PopScope(
-        canPop: !selecting && !search && target == null && tab == 0 && !inRoom,
+        canPop:
+            reading == null &&
+            !selecting &&
+            !search &&
+            target == null &&
+            tab == 0 &&
+            !inRoom,
         onPopInvokedWithResult: (popped, _) {
           if (popped || !mounted) return;
           if (selecting) {
             clearSelection();
+          } else if (reading != null) {
+            _closeMessage();
           } else if (target != null) {
             setState(() => replying = null);
           } else if (search) {
@@ -1745,46 +2068,67 @@ class _MailState extends State<Mail> {
         },
         child: Scaffold(
           backgroundColor: background,
-          body: Row(
+          body: Stack(
+            fit: StackFit.expand,
             children: [
-              if (wide) ...[
-                SizedBox(
-                  width: leftWidth,
-                  child: IgnorePointer(
-                    ignoring: _selected.isNotEmpty,
-                    child: GlassChrome(
-                      key: const ValueKey('session-list'),
-                      title: choosingSessions ? '已选 $count 个会话' : title,
-                      leading: choosingSessions
-                          ? closeSelection
-                          : backToSettings,
-                      actions: choosingSessions ? selectionActions : const [],
-                      tab: tab,
-                      pending: pending.length,
-                      onSelect: widget.archived || choosingSessions
-                          ? null
-                          : switchTab,
-                      onSearch: choosingSessions
-                          ? null
-                          : () => startSearch(global: true),
-                      content: (insets) =>
-                          conversations(context, groups, insets),
+              Row(
+                children: [
+                  if (wide) ...[
+                    SizedBox(
+                      width: leftWidth,
+                      child: IgnorePointer(
+                        ignoring: _selected.isNotEmpty,
+                        child: GlassChrome(
+                          key: const ValueKey('session-list'),
+                          notice: !headerBusy ? undoNotice : null,
+                          title: choosingSessions ? '已选 $count 个会话' : title,
+                          leading: choosingSessions
+                              ? closeSelection
+                              : backToSettings,
+                          actions: choosingSessions
+                              ? selectionActions
+                              : const [],
+                          tab: tab,
+                          pending: pending.length,
+                          onSelect: widget.archived || choosingSessions
+                              ? null
+                              : switchTab,
+                          onSearch: choosingSessions
+                              ? null
+                              : () => startSearch(global: true),
+                          content: (insets) =>
+                              conversations(context, groups, insets),
+                        ),
+                      ),
+                    ),
+                    VerticalDivider(
+                      width: 1,
+                      thickness: 1,
+                      color: colors.outlineVariant.withValues(alpha: .6),
+                    ),
+                  ],
+                  Expanded(
+                    key: const ValueKey('reading-pane'),
+                    child: IgnorePointer(
+                      ignoring: wide && choosingSessions,
+                      child: detail,
+                    ),
+                  ),
+                ],
+              ),
+              if (headerBusy && undoNotice != null)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: wide ? size.width - leftWidth : 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 64, 12, 0),
+                      child: Center(child: undoNotice),
                     ),
                   ),
                 ),
-                VerticalDivider(
-                  width: 1,
-                  thickness: 1,
-                  color: colors.outlineVariant.withValues(alpha: .6),
-                ),
-              ],
-              Expanded(
-                key: const ValueKey('reading-pane'),
-                child: IgnorePointer(
-                  ignoring: wide && choosingSessions,
-                  child: detail,
-                ),
-              ),
             ],
           ),
         ),

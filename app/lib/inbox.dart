@@ -42,8 +42,8 @@ class ApiError implements Exception {
 class Api {
   final Uri base;
   final String token;
-  final HttpClient _client =
-      HttpClient()..connectionTimeout = const Duration(seconds: 8);
+  final HttpClient _client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 8);
   Api(this.base, [this.token = '']);
   Uri endpoint(String path) => base.resolve('.$path');
   Uri get liveUri => endpoint('/v1/live').replace(scheme: 'wss');
@@ -103,9 +103,45 @@ class Inbox extends ChangeNotifier {
   final _pending = <int, String>{};
   final _avatars = <String, String>{};
   int _avatarCursor = 0;
+  final chatGroups = <String, Json>{};
+  int _groupRevision = 0;
+  void _replaceGroups(List rows) {
+    chatGroups.clear();
+    for (final Json row in rows) {
+      chatGroups['peer/${row['id']}'] = row;
+    }
+  }
 
   Object? avatarFor(Json message) =>
       _avatars[message['avatar_ref']] ?? message['avatar'];
+
+  Object? groupAvatar(Json? group) {
+    final value = group == null ? null : avatarFor(group);
+    return value == null || value == 'initial' ? 'group' : value;
+  }
+
+  Future<void> compose(Json payload) async {
+    await _memberCall('POST', '/v1/compose', payload);
+    // Fetch the canonical copy in cursor order, including any intervening mail.
+    await sync();
+  }
+
+  Object? recipientAvatarFor(Json message) {
+    var ref = message['peer_to_ref'];
+    if (ref == null) {
+      // Older cached envelopes have only a name. Never guess between
+      // identically named participants or search outside this group.
+      final group = chatGroups['peer/${message['peer_thread']}'];
+      final matches = (group?['members'] as List? ?? const []).where(
+        (m) => m['channel'] == message['peer_to'],
+      );
+      if (matches.length == 1) ref = matches.first['ref'];
+    }
+    if (ref == null) return message['peer_to_avatar'];
+    return _avatars[ref] ??
+        message['peer_to_avatar'] ??
+        items.where((m) => m['avatar_ref'] == ref).firstOrNull?['avatar'];
+  }
 
   int cursor = 0;
   bool online = false,
@@ -113,7 +149,8 @@ class Inbox extends ChangeNotifier {
       private = true,
       closed = false,
       revoked = false;
-  bool _syncing = false, _repeat = false, _registering = false, _dirty = false;
+  Future<bool>? _syncing;
+  bool _repeat = false, _registering = false, _dirty = false;
   bool _flushing = false, _moreReplies = false;
   bool _background = false;
   bool _exited = false;
@@ -156,6 +193,7 @@ class Inbox extends ChangeNotifier {
         if (cache['avatars'] is Map) {
           box._avatars.addAll(Map<String, String>.from(cache['avatars']));
         }
+        box._replaceGroups(cache['groups'] ?? []);
         box.items.addAll((cache['items'] as List).cast<Json>());
         if (box.paired) {
           for (final row in (cache['pending'] as Map).entries) {
@@ -165,6 +203,7 @@ class Inbox extends ChangeNotifier {
       } on Object {
         box.items.clear();
         box._avatars.clear();
+        box.chatGroups.clear();
         box._avatarCursor = 0;
         box.cursor = 0;
         box.private = true;
@@ -212,12 +251,11 @@ class Inbox extends ChangeNotifier {
   Future<Json> serverUpdate({bool check = false, String? install}) async {
     final path = Uri(
       path: '/v1/admin/update',
-      queryParameters:
-          install != null
-              ? {'version': install}
-              : check
-              ? {'check': '1'}
-              : null,
+      queryParameters: install != null
+          ? {'version': install}
+          : check
+          ? {'check': '1'}
+          : null,
     );
     return await _adminCall(install == null ? 'GET' : 'POST', path.toString())
         as Json;
@@ -228,9 +266,36 @@ class Inbox extends ChangeNotifier {
     String? name,
     String? keyId,
   }) async {
-    final path =
-        keyId == null ? '/v1/keys' : '/v1/keys/${Uri.encodeComponent(keyId)}';
+    final path = keyId == null
+        ? '/v1/keys'
+        : '/v1/keys/${Uri.encodeComponent(keyId)}';
     return _memberCall(method, path, name == null ? null : {'name': name});
+  }
+
+  Future<String> changeChatGroup(String? id, Json? body) async {
+    final method = id == null
+        ? 'POST'
+        : body == null
+        ? 'DELETE'
+        : 'PUT';
+    final path = id == null
+        ? '/v1/peer-groups'
+        : '/v1/peer-groups/${Uri.encodeComponent(id)}';
+    final row = await _memberCall(method, path, body);
+    if (!connectedDevice) throw ApiError(401);
+    _groupRevision++;
+    if (body == null) {
+      chatGroups.remove('peer/$id');
+    } else {
+      id = row['id'];
+      chatGroups['peer/$id'] = row;
+    }
+    _update();
+    await _save();
+    if (body?['avatar'] != null || body?['image_base64'] != null) {
+      unawaited(sync());
+    }
+    return 'peer/$id';
   }
 
   Future<dynamic> _memberCall(String method, String path, [Json? body]) async {
@@ -315,6 +380,7 @@ class Inbox extends ChangeNotifier {
       'cursor': cursor,
       'avatar_cursor': _avatarCursor,
       'avatars': _avatars,
+      'groups': chatGroups.values.toList(),
       'private': private,
       'pending': _pending.map((k, v) => MapEntry('$k', v)),
     });
@@ -343,12 +409,11 @@ class Inbox extends ChangeNotifier {
       if (m['display'] == 'question' && m['answered'] != true) pending++;
     }
     return (
-      connection:
-          online
-              ? 'connected'
-              : _reconnecting
-              ? 'reconnecting'
-              : 'disconnected',
+      connection: online
+          ? 'connected'
+          : _reconnecting
+          ? 'reconnecting'
+          : 'disconnected',
       read: read,
       unread: unread,
       pending: pending,
@@ -584,11 +649,10 @@ class Inbox extends ChangeNotifier {
   Future<void> _flushReceipts() async {
     for (final state in ['received', 'read']) {
       while (connectedDevice) {
-        final ids =
-            _pending.keys
-                .where((id) => _pending[id] == state)
-                .take(100)
-                .toList();
+        final ids = _pending.keys
+            .where((id) => _pending[id] == state)
+            .take(100)
+            .toList();
         if (ids.isEmpty) break;
         await api.call('POST', '/v1/ack', {'ids': ids, 'state': state});
         for (final id in ids) {
@@ -599,26 +663,62 @@ class Inbox extends ChangeNotifier {
     }
   }
 
-  Future<void> sync() async {
-    if (!connectedDevice || _exited) return;
-    if (_syncing) {
+  // A manual refresh joining a live sync must wait for the last page too.
+  Future<bool> sync() {
+    if (!connectedDevice || _exited || closed) return Future.value(false);
+    final running = _syncing;
+    if (running != null) {
       _repeat = true;
-      return;
+      return running;
     }
     _syncRetry?.cancel();
-    _syncing = true;
+    return _syncing = _fetchMessages().whenComplete(() {
+      _syncing = null;
+    });
+  }
+
+  Future<bool> _fetchMessages() async {
     try {
       do {
         _repeat = false;
         _prune();
+        final groupRevision = _groupRevision;
+        final pendingPeers = items
+            .where(
+              (m) =>
+                  (m['peer_thread'] != null || m['from_user'] == true) &&
+                  m['peer_received'] != true,
+            )
+            .map((m) => m['id'])
+            .join(',');
         final page = await api.call(
           'GET',
-          '/v1/messages?after=$cursor&avatar_after=$_avatarCursor',
+          '/v1/messages?after=$cursor&avatar_after=$_avatarCursor'
+              '${pendingPeers.isEmpty ? '' : '&peer_pending=$pendingPeers'}',
         );
-        if (!connectedDevice || _exited) return;
+        if (!connectedDevice || _exited || closed) return false;
         // Older servers ignore avatar_after and return the original array.
         final List events = page is List ? page : page['messages'];
         final avatarsChanged = page is Json && _applyAvatars(page);
+        var receiptsChanged = false;
+        if (page is Json && page['peer_received_ids'] is List) {
+          final ids = (page['peer_received_ids'] as List).toSet();
+          for (final m in items) {
+            if ((m['peer_thread'] != null || m['from_user'] == true) &&
+                ids.contains(m['id']) &&
+                m['peer_received'] != true) {
+              m['peer_received'] = true;
+              receiptsChanged = true;
+            }
+          }
+        }
+        final groupsChanged =
+            page is Json &&
+            page['groups'] is List &&
+            groupRevision == _groupRevision &&
+            jsonEncode(chatGroups.values.toList()) !=
+                jsonEncode(page['groups']);
+        if (groupsChanged) _replaceGroups(page['groups']);
         final fresh = <Json>[];
         for (final Json m in events) {
           final int next = m['id'];
@@ -627,24 +727,34 @@ class Inbox extends ChangeNotifier {
             items.removeWhere(
               (old) =>
                   old['channel'] == m['channel'] &&
+                  old['peer_thread'] == m['peer_thread'] &&
                   old['task_id'] == m['task_id'],
             );
           }
           items.insert(0, m);
           fresh.add(m);
           cursor = next;
-          _pending[next] = 'received';
+          if (m['from_user'] == true) {
+            m['read'] = true;
+          } else {
+            _pending[next] = 'received';
+          }
         }
         if (events.length == 50) _repeat = true;
         _prune();
         _update();
-        if (avatarsChanged || fresh.isNotEmpty || _pending.isNotEmpty) {
+        if (groupsChanged ||
+            receiptsChanged ||
+            avatarsChanged ||
+            fresh.isNotEmpty ||
+            _pending.isNotEmpty) {
           await _save();
         }
-        if (connectedDevice && !_exited && fresh.isNotEmpty) {
+        final incoming = fresh.where((m) => m['from_user'] != true).toList();
+        if (connectedDevice && !_exited && incoming.isNotEmpty) {
           await LiveBridge.showBatch(
             id,
-            fresh,
+            incoming,
             private,
             background: _background,
           );
@@ -655,6 +765,7 @@ class Inbox extends ChangeNotifier {
         }
       } while (_repeat && !closed);
       _syncAttempt = 0;
+      return connectedDevice && !_exited && !closed;
     } on Object catch (e) {
       _checkError(e);
       // A successful WebSocket hint does not guarantee the HTTP fetch worked.
@@ -663,8 +774,7 @@ class Inbox extends ChangeNotifier {
         final delay = 2 << (_syncAttempt++).clamp(0, 5);
         _syncRetry = Timer(Duration(seconds: delay), sync);
       }
-    } finally {
-      _syncing = false;
+      return false;
     }
   }
 
@@ -714,14 +824,13 @@ class Inbox extends ChangeNotifier {
   List<Json> _insertLocal(List<Json> messages) {
     if (closed) return [];
     final tags = items.map((m) => LiveBridge.tag(id, m)).toSet();
-    final restored =
-        messages
-            .where(
-              (m) =>
-                  (!paired || m['expires'] > now) &&
-                  tags.add(LiveBridge.tag(id, m)),
-            )
-            .toList();
+    final restored = messages
+        .where(
+          (m) =>
+              (!paired || m['expires'] > now) &&
+              tags.add(LiveBridge.tag(id, m)),
+        )
+        .toList();
     items.addAll(restored);
     items.sort((a, b) => (b['id'] as int).compareTo(a['id']));
     _prune();

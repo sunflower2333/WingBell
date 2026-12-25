@@ -38,6 +38,41 @@ CREATE TABLE IF NOT EXISTS admin_devices(
 CREATE TABLE IF NOT EXISTS messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, nonce TEXT NOT NULL, spec TEXT NOT NULL,
  created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(agent,nonce));
+CREATE TABLE IF NOT EXISTS peer_messages(
+ msg INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sender TEXT NOT NULL, sender_name TEXT NOT NULL, recipient TEXT NOT NULL, group_id TEXT NOT NULL, recipient_name TEXT NOT NULL, subject TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS peer_inbox ON peer_messages(user_id,recipient,msg);
+-- One group message and mail event, with a per-recipient address and receipt.
+CREATE TABLE IF NOT EXISTS peer_targets(
+ msg INTEGER NOT NULL REFERENCES peer_messages(msg) ON DELETE CASCADE,
+ receiver TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL, ref TEXT NOT NULL,
+ received INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(msg,receiver));
+-- A device receipt and a recipient agent fetching its mail are independent.
+CREATE TABLE IF NOT EXISTS peer_delivery(
+ msg INTEGER PRIMARY KEY REFERENCES peer_messages(msg) ON DELETE CASCADE,
+ recipient_ref TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', received INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS peer_groups(
+ id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS peer_members(
+ group_id TEXT NOT NULL REFERENCES peer_groups(id) ON DELETE CASCADE,
+ key_id TEXT NOT NULL, source_msg INTEGER NOT NULL, channel TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(group_id,key_id));
+CREATE INDEX IF NOT EXISTS peer_members_key ON peer_members(key_id,group_id);
+CREATE TABLE IF NOT EXISTS user_posts(
+ msg INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL, fingerprint TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS user_targets(
+ msg INTEGER NOT NULL REFERENCES user_posts(msg) ON DELETE CASCADE,
+ key_id TEXT NOT NULL, ref TEXT NOT NULL, channel TEXT NOT NULL,
+ received INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(msg,key_id));
+CREATE INDEX IF NOT EXISTS user_target_key ON user_targets(key_id,msg);
+CREATE TRIGGER IF NOT EXISTS drop_key_membership AFTER DELETE ON api_keys BEGIN
+ DELETE FROM peer_members WHERE key_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS drop_env_membership AFTER INSERT ON revoked_env_keys BEGIN
+ DELETE FROM peer_members WHERE key_id='env-'||substr(NEW.digest,1,16);
+END;
 CREATE TABLE IF NOT EXISTS message_avatars(
  msg INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  agent TEXT NOT NULL, channel TEXT NOT NULL, avatar TEXT NOT NULL);
@@ -55,6 +90,18 @@ CREATE INDEX IF NOT EXISTS jobs ON deliveries(state,due);
 CREATE TABLE IF NOT EXISTS replies(
  msg INTEGER NOT NULL, device TEXT NOT NULL, text TEXT NOT NULL,
  PRIMARY KEY(msg,device), FOREIGN KEY(msg,device) REFERENCES deliveries(msg,device) ON DELETE CASCADE);
+-- Late replies and peer messages share an arrival cursor independent of the
+-- original message ID. Never duplicate bodies or return device identities.
+CREATE TABLE IF NOT EXISTS mail_events(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, msg INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+ device TEXT, created INTEGER NOT NULL, UNIQUE(msg,device),
+ FOREIGN KEY(msg,device) REFERENCES replies(msg,device) ON DELETE CASCADE);
+CREATE TRIGGER IF NOT EXISTS peer_arrived AFTER INSERT ON peer_messages BEGIN
+ INSERT INTO mail_events(msg,created) VALUES(NEW.msg,unixepoch());
+END;
+CREATE TRIGGER IF NOT EXISTS answer_arrived AFTER INSERT ON replies BEGIN
+ INSERT INTO mail_events(msg,device,created) VALUES(NEW.msg,NEW.device,unixepoch());
+END;
 `
 
 func Open(file string) (*sql.DB, error) {
@@ -263,10 +310,21 @@ type Send struct {
 	TTL      int64    `json:"ttl_seconds,omitempty" jsonschema:"Lifetime in seconds, up to 2592000"`
 }
 type Message struct {
-	AvatarRef string `json:"avatar_ref,omitempty"`
-	ID        int64  `json:"id"`
-	Created   int64  `json:"created"`
-	Expires   int64  `json:"expires"`
+	FromUser     bool       `json:"from_user,omitempty"`
+	Mentions     []string   `json:"mentions,omitempty"`
+	MentionRefs  []string   `json:"mention_refs,omitempty"`
+	Quote        *postQuote `json:"quote,omitempty"`
+	PeerThread   string     `json:"peer_thread,omitempty"`
+	PeerFrom     string     `json:"peer_from,omitempty"`
+	PeerTo       string     `json:"peer_to,omitempty"`
+	PeerToRef    string     `json:"peer_to_ref,omitempty"`
+	PeerToAvatar string     `json:"peer_to_avatar,omitempty"`
+	PeerReceived bool       `json:"peer_received,omitempty"`
+	PeerSubject  string     `json:"peer_subject,omitempty"`
+	AvatarRef    string     `json:"avatar_ref,omitempty"`
+	ID           int64      `json:"id"`
+	Created      int64      `json:"created"`
+	Expires      int64      `json:"expires"`
 	Send
 }
 type Receipt struct {
@@ -300,6 +358,11 @@ func (b *Bell) devices(user string) ([]Device, error) {
 	return out, rows.Err()
 }
 func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
+	return b.enqueue(user, agent, s, nil)
+}
+
+// The peer address and every device delivery commit with the same message.
+func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, error) {
 	var out Receipt
 	if s.Avatar != "" && !slices.Contains(avatarNames, s.Avatar) {
 		return out, errors.New("invalid avatar preset")
@@ -353,12 +416,20 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	if s.Nonce == "" {
 		s.Nonce = random(16)
 	}
-	if s.Title == "" || utf8.RuneCountInString(s.Title) > 120 || strings.TrimSpace(s.Body) == "" || len(s.Body) > 16384 ||
+	if s.Title == "" || (route == nil && utf8.RuneCountInString(s.Title) > 120) || strings.TrimSpace(s.Body) == "" || len(s.Body) > 16384 ||
 		len(s.Channel) > 96 || len(s.Nonce) > 128 || s.TTL < 1 || s.TTL > 2592000 ||
 		(s.Priority != "normal" && s.Priority != "high" && s.Priority != "urgent") {
 		return out, errors.New("invalid message, priority or TTL")
 	}
-	spec, _ := json.Marshal(s)
+	var payload any = s
+	if route != nil && len(route.mentions) > 0 {
+		payload = struct {
+			Send
+			Mentions []string `json:"mentions"`
+			Refs     []string `json:"mention_refs"`
+		}{s, route.mentions, route.mentionRefs}
+	}
+	spec, _ := json.Marshal(payload)
 	tx, err := b.db.Begin()
 	if err != nil {
 		return out, err
@@ -370,11 +441,12 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 		return out, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		var original string
-		if err = tx.QueryRow("SELECT id,spec FROM messages WHERE agent=? AND nonce=?", agent, s.Nonce).Scan(&out.ID, &original); err != nil {
+		var original, recipient string
+		if err = tx.QueryRow(`SELECT m.id,m.spec,COALESCE(p.recipient,'') FROM messages m
+ LEFT JOIN peer_messages p ON p.msg=m.id WHERE m.agent=? AND m.nonce=?`, agent, s.Nonce).Scan(&out.ID, &original, &recipient); err != nil {
 			return out, err
 		}
-		if original != string(spec) {
+		if original != string(spec) || (route == nil && recipient != "") || (route != nil && recipient != route.to.ID) {
 			return Receipt{}, errors.New("idempotency key conflict")
 		}
 		out.Duplicate = true
@@ -384,19 +456,49 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	if err != nil {
 		return out, err
 	}
+	var recipients []string
+	avatarChannel := s.Channel
+	if route != nil {
+		avatarChannel = route.from.Name
+		_, err = tx.Exec("INSERT INTO peer_messages(msg,user_id,sender,sender_name,recipient,group_id,recipient_name,subject) VALUES(?,?,?,?,?,?,?,?)",
+			out.ID, user, route.from.ID, route.from.Name, route.to.ID, route.to.GroupID, route.to.Name, route.subject)
+		if err != nil {
+			return Receipt{}, err
+		}
+		for _, t := range route.broadcast {
+			_, err = tx.Exec("INSERT INTO peer_targets(msg,receiver,sender,recipient,ref) VALUES(?,?,?,?,?)",
+				out.ID, t.receiver, t.sender, t.recipient, t.ref)
+			if err != nil {
+				return Receipt{}, err
+			}
+			recipients = append(recipients, t.receiver)
+		}
+	}
+	if route != nil && len(route.broadcast) == 0 {
+		recipients = append(recipients, route.receiver)
+		// Store the opaque avatar reference and preset at send time. Group
+		// members may later be removed or share the same display name.
+		_, err = tx.Exec(`INSERT INTO peer_delivery(msg,recipient_ref,avatar)
+ VALUES(?,?,COALESCE((SELECT a.avatar FROM message_avatars a JOIN messages m ON m.id=a.msg
+ WHERE a.agent=? AND a.channel=? AND m.expires>? ORDER BY a.msg DESC LIMIT 1),''))`,
+			out.ID, avatarRef(route.recipientAgent, route.to.Name), route.recipientAgent, route.to.Name, stamp)
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
 	// Snapshot the preset separately so a retry still compares the original input.
 	// The agent is the server-side key identifier, never a client-supplied name.
 	if s.Avatar == "" {
 		err = tx.QueryRow(`SELECT a.avatar FROM message_avatars a JOIN messages m ON m.id=a.msg
  WHERE a.agent=? AND a.channel=? AND m.expires>? ORDER BY a.msg DESC LIMIT 1`,
-			agent, s.Channel, stamp).Scan(&s.Avatar)
+			agent, avatarChannel, stamp).Scan(&s.Avatar)
 		if err != nil && err != sql.ErrNoRows {
 			return out, err
 		}
 	}
 	if s.Avatar != "" {
 		if _, err = tx.Exec("INSERT INTO message_avatars(msg,agent,channel,avatar) VALUES(?,?,?,?)",
-			out.ID, agent, s.Channel, s.Avatar); err != nil {
+			out.ID, agent, avatarChannel, s.Avatar); err != nil {
 			return out, err
 		}
 	}
@@ -405,7 +507,7 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	if err != nil {
 		return out, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 && route == nil {
 		return Receipt{}, errors.New("inbox unavailable")
 	}
 	if s.Task != "" {
@@ -423,13 +525,19 @@ func (b *Bell) send(user, agent string, s Send) (Receipt, error) {
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, err
 	}
-	b.signal(user)
+	b.signal(user, recipients...)
 	return out, nil
 }
 
 func (b *Bell) inbox(id string, after int64) ([]Message, error) {
-	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires,COALESCE(a.avatar,''),m.agent
+	rows, err := b.db.Query(`SELECT m.id,m.spec,m.created,m.expires,COALESCE(a.avatar,''),m.agent,
+ COALESCE(p.group_id,''),COALESCE(p.sender_name,''),COALESCE(p.recipient_name,''),COALESCE(p.subject,''),
+ COALESCE(pd.recipient_ref,''),COALESCE(pd.avatar,''),COALESCE(pd.received,0),
+ up.msg IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_targets t WHERE t.msg=m.id AND t.received=0)
  FROM deliveries d JOIN messages m ON m.id=d.msg LEFT JOIN message_avatars a ON a.msg=m.id
+ LEFT JOIN peer_messages p ON p.msg=m.id
+ LEFT JOIN peer_delivery pd ON pd.msg=m.id
+ LEFT JOIN user_posts up ON up.msg=m.id
  WHERE d.device=? AND m.id>? AND m.expires>? AND d.state!='superseded' ORDER BY m.id LIMIT 50`, id, after, now())
 	if err != nil {
 		return nil, err
@@ -439,14 +547,25 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var spec, avatar, agent string
-		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires, &avatar, &agent); err != nil {
+		var pickedUp bool
+		if err = rows.Scan(&m.ID, &spec, &m.Created, &m.Expires, &avatar, &agent,
+			&m.PeerThread, &m.PeerFrom, &m.PeerTo, &m.PeerSubject, &m.PeerToRef, &m.PeerToAvatar, &m.PeerReceived, &pickedUp); err != nil {
 			return nil, err
 		}
-		if err = json.Unmarshal([]byte(spec), &m.Send); err != nil {
+		if err = json.Unmarshal([]byte(spec), &m); err != nil {
 			return nil, err
+		}
+		if m.FromUser {
+			m.PeerReceived = pickedUp
+			out = append(out, m)
+			continue
 		}
 		m.Avatar = avatar
-		m.AvatarRef = avatarRef(agent, m.Channel)
+		if m.PeerThread == "" {
+			m.AvatarRef = avatarRef(agent, m.Channel)
+		} else {
+			m.AvatarRef = avatarRef(agent, m.PeerFrom)
+		}
 		m.Nonce = ""
 		out = append(out, m)
 	}
@@ -475,7 +594,15 @@ func (b *Bell) answer(device string, id int64, text string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	var user string
+	if err = tx.QueryRow("SELECT user_id FROM devices WHERE id=?", device).Scan(&user); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	b.wakeReaders(user)
+	return true, nil
 }
 
 // Return a single account-level receipt. Keep device IDs, provider routes and

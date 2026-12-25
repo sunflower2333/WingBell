@@ -38,6 +38,7 @@ class _Api extends Api {
   final received = <int>[];
   final pages = <Json>[];
   final cursors = <String?>[];
+  final peerPending = <String?>[];
   bool revoked = false;
   int failures = 0;
 
@@ -54,6 +55,7 @@ class _Api extends Api {
     if (method == 'POST' && path == '/v1/reply') return null;
     if (method == 'GET' && path.startsWith('/v1/messages?after=')) {
       cursors.add(Uri.parse(path).queryParameters['avatar_after']);
+      peerPending.add(Uri.parse(path).queryParameters['peer_pending']);
       if (pages.isNotEmpty) return pages.removeAt(0);
       if (failures > 0) {
         failures--;
@@ -82,6 +84,69 @@ class _Box extends Inbox {
 }
 
 void main() {
+  test('Manual refresh waits for all pages of an in-flight sync', () async {
+    final api = _Api();
+    final box = _Box(api);
+    addTearDown(box.dispose);
+    api.pages.add({'messages': [], 'avatars': []});
+    api.failures = 1;
+    final background = box.sync();
+    final manual = box.sync();
+    expect(await manual, isFalse);
+    expect(await background, isFalse);
+    expect(api.cursors, hasLength(2));
+    expect(await box.sync(), isTrue);
+  });
+
+  testWidgets(
+    'Peer pickup syncs without reading or replaying a phone message',
+    (tester) async {
+      final api = _Api();
+      final box = _Box(api);
+      try {
+        api.pages.add({
+          'messages': [
+            {
+              'id': 1,
+              'expires': now + 900,
+              'peer_thread': 'team',
+              'peer_to_ref': 'target',
+              'peer_to_avatar': 'owl',
+            },
+            {'id': 2, 'expires': now + 900},
+          ],
+          'avatars': [],
+        });
+        box.start(foreground: false);
+        await tester.pump();
+        final m = box.items.last;
+        expect(box.recipientAvatarFor(m), 'owl');
+        api.pages.add({
+          'messages': [],
+          'avatars': [
+            {'ref': 'target', 'revision': 1, 'avatar': 'fox'},
+          ],
+          'peer_received_ids': [1, 2],
+        });
+        api.sockets.single.events.add('sync');
+        await tester.pump();
+        expect(api.peerPending.last, '1');
+        expect(box.recipientAvatarFor(m), 'fox');
+        expect(m['peer_received'], isTrue);
+        expect(m['read'], isNot(true));
+        expect(box.items.first.containsKey('peer_received'), isFalse);
+        expect(box.cache, contains('"peer_received":true'));
+        api.sockets.single.events.add('sync');
+        await tester.pump();
+        expect(api.peerPending.last, isNull);
+        expect(api.received, unorderedEquals([1, 2]));
+        expect(box.items.length, 2);
+      } finally {
+        box.dispose();
+      }
+    },
+  );
+
   testWidgets('Avatar updates backfill cached messages without a new receipt', (
     tester,
   ) async {
@@ -258,20 +323,24 @@ void main() {
         'expires': 200,
       };
       expect(LiveBridge.payload('d', event, false, 100), isNull);
-      final full =
-          LiveBridge.payload('d', event, false, 100, background: true)!;
+      final full = LiveBridge.payload(
+        'd',
+        event,
+        false,
+        100,
+        background: true,
+      )!;
       expect(full['display'], 'message');
       expect(full['tag'], 'd/message/34');
       expect(full['text'], 'Build output');
       expect(full['priority'], 'urgent');
-      final hidden =
-          LiveBridge.payload(
-            'd',
-            {...event, 'display': ''},
-            true,
-            100,
-            background: true,
-          )!;
+      final hidden = LiveBridge.payload(
+        'd',
+        {...event, 'display': ''},
+        true,
+        100,
+        background: true,
+      )!;
       expect(hidden['title'], '羽铃 · 收到一条新消息');
       expect(hidden['text'], '打开羽铃查看详情');
       expect(

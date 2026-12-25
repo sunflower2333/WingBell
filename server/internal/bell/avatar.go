@@ -2,6 +2,8 @@ package bell
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -65,17 +67,9 @@ func (b *Bell) setAvatar(user, agent string, in avatarInput) (avatarResult, erro
 	if channel == "" || len(channel) > 96 {
 		return out, errors.New("invalid channel")
 	}
-	if (in.Avatar == "") == (in.Image == "") {
-		return out, errors.New("specify exactly one of avatar or image_base64")
-	}
-	value := in.Avatar
-	if in.Image != "" {
-		var err error
-		if value, err = thumbnail(in.Image); err != nil {
-			return out, err
-		}
-	} else if !slices.Contains(avatarNames, value) {
-		return out, errors.New("invalid avatar preset")
+	value, err := avatarValue(in.Avatar, in.Image)
+	if err != nil {
+		return out, err
 	}
 
 	// Bound the image cache shared by all devices on an account. Replacing
@@ -85,15 +79,42 @@ func (b *Bell) setAvatar(user, agent string, in avatarInput) (avatarResult, erro
 		return out, err
 	}
 	defer tx.Rollback()
-	if in.Image != "" {
+	n, err := writeAvatar(tx, user, agent, channel, value)
+	if err != nil {
+		return out, err
+	}
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	if n > 0 {
+		b.signal(user, "")
+	}
+	return avatarResult{Channel: channel, Updated: n > 0}, nil
+}
+
+func avatarValue(preset, encoded string) (string, error) {
+	if (preset == "") == (encoded == "") {
+		return "", errors.New("specify exactly one of avatar or image_base64")
+	}
+	if encoded != "" {
+		return thumbnail(encoded)
+	}
+	if !slices.Contains(avatarNames, preset) {
+		return "", errors.New("invalid avatar preset")
+	}
+	return preset, nil
+}
+
+func writeAvatar(tx *sql.Tx, user, agent, channel, value string) (int64, error) {
+	if strings.HasPrefix(value, "png:") {
 		var count int
-		err = tx.QueryRow(`SELECT COUNT(*) FROM conversation_avatars
+		err := tx.QueryRow(`SELECT COUNT(*) FROM conversation_avatars
  WHERE user_id=? AND avatar LIKE 'png:%' AND NOT (agent=? AND channel=?)`, user, agent, channel).Scan(&count)
 		if err != nil {
-			return out, err
+			return 0, err
 		}
 		if count >= 64 {
-			return out, errors.New("account limit of 64 custom images reached, switch an existing avatar to a preset first")
+			return 0, errors.New("account limit of 64 custom images reached, switch an existing avatar to a preset first")
 		}
 	}
 	// REPLACE allocates a fresh cursor without keeping old images.
@@ -103,19 +124,9 @@ func (b *Bell) setAvatar(user, agent string, in avatarInput) (avatarResult, erro
  SELECT 1 FROM conversation_avatars WHERE user_id=?1 AND agent=?2 AND channel=?3 AND avatar=?4)`,
 		user, agent, channel, value)
 	if err != nil {
-		return out, err
+		return 0, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return out, err
-	}
-	if err := tx.Commit(); err != nil {
-		return out, err
-	}
-	if n > 0 {
-		b.signal(user)
-	}
-	return avatarResult{Channel: channel, Updated: n > 0}, nil
+	return res.RowsAffected()
 }
 
 type avatarChange struct {
@@ -125,10 +136,12 @@ type avatarChange struct {
 }
 
 type inboxPage struct {
-	Messages []Message        `json:"messages"`
-	Avatars  []avatarChange   `json:"avatars"`
-	Refs     map[int64]string `json:"refs,omitempty"`
-	More     bool             `json:"more_avatars,omitempty"`
+	PeerReceived []int64          `json:"peer_received_ids,omitempty"`
+	Groups       []peerGroup      `json:"groups"`
+	Messages     []Message        `json:"messages"`
+	Avatars      []avatarChange   `json:"avatars"`
+	Refs         map[int64]string `json:"refs,omitempty"`
+	More         bool             `json:"more_avatars,omitempty"`
 }
 
 const avatarPageSize = 16
@@ -157,6 +170,12 @@ func (b *Bell) avatarChanges(device string, revision int64) ([]avatarChange, err
 func (b *Bell) avatarPage(device string, after, revision int64, messages []Message) (inboxPage, error) {
 	changes, err := b.avatarChanges(device, revision)
 	page := inboxPage{Messages: messages, Avatars: changes}
+	if err == nil {
+		var user string
+		if err = b.db.QueryRow("SELECT user_id FROM devices WHERE id=?", device).Scan(&user); err == nil {
+			page.Groups, err = b.groups(context.Background(), user)
+		}
+	}
 	if err != nil {
 		return page, err
 	}
@@ -169,8 +188,9 @@ func (b *Bell) avatarPage(device string, after, revision int64, messages []Messa
 	}
 	// Backfill only the on-device history window on the first avatar sync
 	// after an upgrade. Never resend message bodies or expose key IDs.
-	history, err := b.db.Query(`SELECT m.id,m.agent,json_extract(m.spec,'$.channel')
+	history, err := b.db.Query(`SELECT m.id,m.agent,COALESCE(p.sender_name,json_extract(m.spec,'$.channel'))
  FROM deliveries d JOIN messages m ON m.id=d.msg
+ LEFT JOIN peer_messages p ON p.msg=m.id
  WHERE d.device=? AND m.id<=? AND m.expires>? AND d.state!='superseded'
  ORDER BY m.id DESC LIMIT 300`, device, after, now())
 	if err != nil {

@@ -190,7 +190,7 @@ class _ReplyBarState extends State<ReplyBar> {
                 const SizedBox(width: 8),
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: text,
-                  builder: (context, value, _) => _ReplySendButton(
+                  builder: (context, value, _) => MessageSendButton(
                     busy: busy,
                     onPressed: busy || value.text.trim().isEmpty ? null : send,
                   ),
@@ -209,9 +209,15 @@ class _ReplyBarState extends State<ReplyBar> {
   }
 }
 
-class _ReplySendButton extends StatelessWidget {
-  const _ReplySendButton({required this.busy, required this.onPressed});
+class MessageSendButton extends StatelessWidget {
+  const MessageSendButton({
+    super.key,
+    required this.busy,
+    required this.onPressed,
+    this.label = '发送回复',
+  });
 
+  final String label;
   final bool busy;
   final VoidCallback? onPressed;
 
@@ -223,7 +229,7 @@ class _ReplySendButton extends StatelessWidget {
         ? Duration.zero
         : const Duration(milliseconds: 150);
     return IconButton(
-      tooltip: busy ? '正在发送' : '发送回复',
+      tooltip: busy ? '正在发送' : label,
       onPressed: onPressed,
       style: ButtonStyle(
         fixedSize: const WidgetStatePropertyAll(Size.square(50)),

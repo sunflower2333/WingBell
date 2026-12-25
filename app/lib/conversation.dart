@@ -34,17 +34,46 @@ String channelOf(Json m) {
   return value.isEmpty ? 'general' : value;
 }
 
+// Server-assigned peer threads never merge with a user-named channel, even
+// when two key pairs have identical display names.
+String sessionIdOf(Json m) {
+  final peer = m['peer_thread'];
+  return peer is String && peer.isNotEmpty
+      ? 'peer/$peer'
+      : m['avatar_ref'] != null
+      ? "ref/${m['avatar_ref']}"
+      : 'channel/${channelOf(m)}';
+}
+
 int recentFirst(Json a, Json b) {
   final order = (b['created'] as int).compareTo(a['created'] as int);
   return order != 0 ? order : (b['id'] as int).compareTo(a['id'] as int);
 }
 
-Map<String, List<Json>> sessionGroups(List<Json> items) {
+Map<String, List<Json>> sessionGroups(
+  List<Json> items, [
+  Map<String, Json> chats = const {},
+]) {
   final groups = <String, List<Json>>{};
   for (final m in [...items]..sort(recentFirst)) {
-    (groups[channelOf(m)] ??= []).add(m);
+    (groups[sessionIdOf(m)] ??= []).add(m);
   }
-  return groups;
+  if (chats.isEmpty) return groups;
+  for (final id in chats.keys) {
+    groups.putIfAbsent(id, () => []);
+  }
+  int timestamp(String id) =>
+      groups[id]!.firstOrNull?['created'] ?? chats[id]!['created'];
+  final ids = groups.keys.toList()
+    ..sort((a, b) {
+      final order = timestamp(b).compareTo(timestamp(a));
+      if (order != 0) return order;
+      final first = groups[a]!.firstOrNull, second = groups[b]!.firstOrNull;
+      if (first != null && second != null) return recentFirst(first, second);
+      if (first == null && second == null) return a.compareTo(b);
+      return first == null ? -1 : 1;
+    });
+  return {for (final id in ids) id: groups[id]!};
 }
 
 class ConversationRow extends StatelessWidget {
@@ -53,6 +82,8 @@ class ConversationRow extends StatelessWidget {
     required this.name,
     this.avatar,
     this.active = false,
+    this.joinPrevious = false,
+    this.joinNext = false,
     required this.time,
     required this.title,
     required this.body,
@@ -64,8 +95,12 @@ class ConversationRow extends StatelessWidget {
   final String name, time, title, body;
   final int unread;
   final bool selected, active;
+  final bool joinPrevious, joinNext;
   final Object? avatar;
   final VoidCallback onTap, onLongPress;
+
+  static Color selectionColor(ColorScheme colors) =>
+      colors.secondaryContainer.withValues(alpha: .72);
 
   @override
   Widget build(BuildContext context) {
@@ -76,11 +111,14 @@ class ConversationRow extends StatelessWidget {
       selected: selected || active,
       child: Material(
         color: selected
-            ? cs.secondaryContainer.withValues(alpha: .72)
+            ? selectionColor(cs)
             : active
             ? cs.primaryContainer.withValues(alpha: .56)
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.vertical(
+          top: joinPrevious ? Radius.zero : const Radius.circular(18),
+          bottom: joinNext ? Radius.zero : const Radius.circular(18),
+        ),
         clipBehavior: Clip.antiAlias,
         animationDuration: const Duration(milliseconds: 150),
         child: InkWell(
@@ -93,7 +131,18 @@ class ConversationRow extends StatelessWidget {
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    ConversationAvatar(name, avatar: avatar),
+                    if (avatar == 'group')
+                      CircleAvatar(
+                        radius: 26,
+                        backgroundColor: theme.colorScheme.primaryContainer,
+                        child: Icon(
+                          Icons.groups_rounded,
+                          size: 28,
+                          color: theme.colorScheme.onPrimaryContainer,
+                        ),
+                      )
+                    else
+                      ConversationAvatar(name, avatar: avatar),
                     Positioned(
                       bottom: -2,
                       right: -2,

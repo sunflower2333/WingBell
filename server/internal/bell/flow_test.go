@@ -175,12 +175,12 @@ func TestMCPToInbox(t *testing.T) {
 	}
 	rpc("initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}`)
 	tools := rpc("tools/list", "{}")
-	for _, name := range []string{"send_message", "get_delivery_status"} {
+	for _, name := range []string{"send_message", "get_delivery_status", "list_peers", "read_messages"} {
 		if !strings.Contains(tools, name) {
 			t.Fatal(tools)
 		}
 	}
-	for _, hidden := range []string{"list_devices", "device_id", "deliveries", "route", "created_at"} {
+	for _, hidden := range []string{"list_devices", "device_id", "deliveries", "route", "created_at", "send_peer_message", "read_peer_messages", "key_ids"} {
 		if strings.Contains(tools, hidden) {
 			t.Fatalf("unexpected MCP field %s: %s", hidden, tools)
 		}
