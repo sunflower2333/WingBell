@@ -47,7 +47,7 @@ internal class Draft {
         if (data != last) {
             request = buildJsonObject {
                 data.forEach { (key, value) -> put(key, value) }
-                if (t.group == null) put("session_message_id", checkNotNull(t.latest).num("id"))
+                if (t.group == null) put("session_message_id", checkNotNull(t.anchor))
                 put("idempotency_key", Uuid.random().toString())
             }
             last = data

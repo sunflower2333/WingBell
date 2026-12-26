@@ -122,8 +122,16 @@ func (b *Bell) Run(ctx context.Context) {
 			if _, e := b.db.Exec("DELETE FROM grants WHERE expires<=?", last); e != nil {
 				log.Print("pairing cleanup failed")
 			}
-			if _, e := b.db.Exec("DELETE FROM messages WHERE expires<=?", last); e != nil {
-				log.Print("inbox cleanup failed")
+			// Release the single SQLite connection between batches after downtime.
+			for ctx.Err() == nil {
+				res, e := b.db.ExecContext(ctx, "DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE expires<=? ORDER BY expires LIMIT 256)", last)
+				if e != nil {
+					log.Print("inbox cleanup failed")
+					break
+				}
+				if n, err := res.RowsAffected(); err != nil || n < 256 {
+					break
+				}
 			}
 		}
 		for i := 0; i < 64 && ctx.Err() == nil; i++ {

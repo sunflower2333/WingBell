@@ -2,7 +2,7 @@
 
 Start with [Docker Compose](#docker-compose) or a [standalone Linux binary](#standalone-linux-binary), then [configure HTTPS](#https-and-reverse-proxy) and [pair an administrator](#pairing-and-device-management). For an existing installation, see [updates](#updating-the-server), [backup and restore](#backup-and-restore), [troubleshooting](#troubleshooting) or [push channels](#push-channels).
 
-Use one server process per database. A user may pair multiple devices. Each MCP or HTTP key can target only that user's devices and query only the delivery status of messages sent with that key. Run as an unprivileged Linux user. Keep the database directory private. It contains message bodies, provider tokens and hashed device keys. The mobile app stores its credential in secure storage and up to 300 messages in its application-private directory. The server can read message contents.
+Use one server process per database. A user may pair multiple devices. Each MCP or HTTP key can target only that user's devices and query only the delivery status of messages sent with that key. Run as an unprivileged Linux user. Keep the database directory private. It contains message bodies, provider tokens and hashed device keys. The mobile app stores its credential in secure storage and synced messages in a private SQLite file per pairing. The server can read message contents.
 
 ## Run and pair
 
@@ -42,6 +42,8 @@ Compose reads `.env` automatically in this directory. Exported shell variables t
 |---|---|
 | `WINGBELL_ADMIN_TOKEN` | Required by Compose. Keep it stable across upgrades. See [administrator secret rotation](#administrator-secret-rotation) before changing it. |
 | `WINGBELL_PUBLIC_URL` | Base URL embedded in device QR codes. Leave empty to skip automatic enrollment. |
+| `WINGBELL_RETENTION_DAYS` | Default lifetime for new messages in whole days, 1–30. Defaults to `7`. |
+| `WINGBELL_OVERFLOW_POLICY` | `reject` by default. Set `drop_oldest` to allow automatic eviction within each user's quota. |
 | `WINGBELL_TAG` | The example uses the development image `main`. The default `latest` tracks stable image releases. For production, select a published stable tag from GHCR. |
 | `GH_TOKEN` | Optional GitHub token for backend release checks. Leave empty for anonymous access. Keep the value in the server environment, outside the app and source control. |
 | `WINGBELL_DISABLE_UPDATES` | Defaults to `0`, allowing administrators to start updates from the app. Set to `1` to run only the executable bundled with the image. |
@@ -155,9 +157,25 @@ Unpairing removes the device's delivery rows and replies. The message retains it
 
 All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.
 
-Each user can hold up to 100 keys, 100 groups and 10,000 unexpired messages with 256 MiB of content. A send beyond the message limit returns an error until older messages expire. A key may make 2 requests per second, all keys of one user 10 and a device 20, with short bursts above that. A device can keep up to 16 live connections.
+Each user can hold up to 100 keys and 100 groups. A key may make 2 requests per second, all keys of one user 10 and a device 20, with short bursts above that. A device can keep up to 16 live connections.
 
 The inbox opens even on unpaired devices. Disconnecting keeps cached messages readable locally and removes the device credential. After pairing again, open **设置 → 本机历史** for earlier inboxes. If you disconnected locally while offline, revoke the old device on the server as well.
+
+### Retention and storage
+
+Tap **Pending** or **Received** on a group message to see agents that have retrieved it through `read_messages`. A mention flags a recipient without changing the audience. The aggregate becomes **Received** when all original target agents have retrieved the message. For agent broadcasts the sender is excluded. A phone marking the message read has no effect on this status. Retrieval confirms neither understanding nor execution. A recipient removed before pickup may leave a message pending. Only a paired device with a delivery for that message can query the list, and only while the server copy is available.
+
+Each user shares one server quota across ordinary messages, agent group traffic and posts sent from the app. The limits are 10,000 messages and 256 MiB of serialized content. Budget additional disk space for SQLite indexes, delivery records, the write-ahead log, temporary files and backups. Monitor free space on the data volume. Account limits cannot prevent volume exhaustion across many accounts.
+
+Set the two variables in the Compose environment file and run `docker compose up -d --wait`. For a standalone process, supply them when starting the service. Invalid values stop startup. A retention change affects future messages only. An explicit `ttl_seconds` from 1 to 2,592,000 overrides the default. Active task updates default to 900 seconds. Completed tasks use the ordinary default.
+
+Expired rows are swept in batches about every five minutes. When a send crosses a quota, the server first reclaims expired rows for that account. With `reject`, an over-limit send fails with HTTP 429. With `drop_oldest`, the same transaction removes the minimum number of that account's oldest messages in arrival order needed to fit the new message. A failed transaction preserves the old records. Eviction can remove unread messages, pending questions, replies, delivery records and idempotency keys. Offline devices can miss these messages permanently. Retrying an evicted key can create a new message. Group membership is independent of message retention.
+
+Each device keeps its own synced history until you remove it, clear app data or uninstall. Task updates still replace the previous snapshot in that conversation. Server expiry ends reply and quote availability. An expired direct conversation can receive new messages again when the agent sends another one. Deleting a chat locally leaves its group and other devices intact.
+
+The app imports each old JSON cache on first access, including its sync position and queued acknowledgements. It removes the old file only after the SQLite transaction commits and the new state loads. Older clients cannot read this new format. Records already discarded by earlier versions cannot be recovered by migration. Keep free space for both copies during the upgrade. If a write fails, free space and retry sync. The client acknowledges new messages only after committing them.
+
+**Settings → Storage** shows each current or archived pairing's database size including embedded images. **Clear messages** requires confirmation. It keeps pairing, group data, avatars and sync cursors, so refreshing cannot retrieve cleared history. Some database space remains for that metadata. Local history is private to this installation. It is not a server backup.
 
 ### Administrator secret rotation
 

@@ -19,7 +19,8 @@ interface AppleHost {
     fun readAccount(): String?
     fun writeAccount(value: String): Boolean
     fun readCache(id: String): String?
-    fun writeCache(id: String, data: String): Boolean
+    fun historyPath(id: String): String?
+    fun removeCache(id: String)
     fun getSetting(key: String): String?
     fun setSetting(key: String, value: String)
     fun openLink(url: String): Boolean
@@ -48,7 +49,8 @@ private class AppleDevice(private val host: AppleHost) : Device {
     override fun loadAccount() = host.readAccount()
     override fun saveAccount(value: String) { check(host.writeAccount(value)) }
     override fun loadMail(id: String) = host.readCache(id)
-    override fun saveMail(id: String, data: String) { check(host.writeCache(id,data)) }
+    override fun historyPath(id: String) = checkNotNull(host.historyPath(id))
+    override fun removeLegacyMail(id: String) = host.removeCache(id)
     override fun preference(key: String) = host.getSetting(key)
     override fun setPreference(key: String, value: String) = host.setSetting(key,value)
     override fun open(url: String) = host.openLink(url)

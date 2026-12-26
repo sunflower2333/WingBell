@@ -21,6 +21,7 @@ import (
 )
 
 type Bell struct {
+	storage             storagePolicy
 	Updates             *update.Manager
 	db                  *sql.DB
 	legacyDeviceColumns bool
@@ -44,6 +45,7 @@ func New(db *sql.DB, agents map[string]string, providers map[string]Provider) (*
 func NewWithAdmin(db *sql.DB, agents map[string]string, providers map[string]Provider, adminToken string) (*Bell, error) {
 	b := &Bell{db: db, keys: make(map[string]*apiKey), pairing: rate.NewLimiter(2, 12), providers: providers, sockets: map[chan struct{}]subscription{},
 		accounts: map[string]*rate.Limiter{}, phones: map[string]*rate.Limiter{}}
+	b.storage = defaultStorage()
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('devices') WHERE name='platform')").Scan(&b.legacyDeviceColumns); err != nil {
 		return nil, err
 	}
@@ -338,8 +340,7 @@ func (b *Bell) Handler() http.Handler {
 				return
 			}
 			if rawIDs := query.Get("peer_pending"); rawIDs != "" {
-				// A phone keeps at most 300 messages. Reconcile only outstanding
-				// IDs, including after reconnect, without replaying message bodies.
+				// Clients rotate through outstanding IDs in bounded batches.
 				if len(rawIDs) > 6000 || strings.Count(rawIDs, ",") >= 300 {
 					fail(w, 400, "invalid pending IDs")
 					return
@@ -430,6 +431,7 @@ func (b *Bell) Handler() http.Handler {
 		}
 		reply(w, 202, out)
 	}))
+	mux.HandleFunc("GET /v1/messages/{id}/pickups", b.device(b.groupPickups))
 	mux.HandleFunc("GET /v1/messages/{id}", b.authorized(func(w http.ResponseWriter, r *http.Request, key *apiKey) {
 		n, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		v, e := b.statusFor(r.Context(), key, n)

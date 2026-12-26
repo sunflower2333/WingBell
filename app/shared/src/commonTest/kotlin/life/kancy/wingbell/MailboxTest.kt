@@ -20,7 +20,8 @@ private class FakeDevice : Device {
     override fun loadAccount() = account
     override fun saveAccount(value: String) { account = value }
     override fun loadMail(id: String) = mail
-    override fun saveMail(id: String, data: String) { mail = data }
+    override fun historyPath(id: String) = ":memory:"
+    override fun removeLegacyMail(id: String) { mail = null }
     override fun preference(key: String): String? = null
     override fun setPreference(key: String, value: String) {}
     override fun open(url: String) = true
@@ -38,12 +39,14 @@ private class FakeGateway : Gateway {
     var configureStatus = 0
     var sessions = 0
     var inbox: List<Row> = emptyList()
+    var pickups: Row = emptyRow
     val calls = mutableListOf<String>()
     override suspend fun call(base: String, token: String, method: String, path: String, body: Row?): JsonElement {
         val name = "$method ${path.substringBefore('?')}"
         calls += name
         if (offline) error("offline")
         if (name == "PUT /v1/device" && configureStatus != 0) throw ApiError(configureStatus)
+        if (name.endsWith("/pickups")) return pickups
         if (name != "GET /v1/messages") return emptyRow
         val after = Regex("after=(\\d+)").find(path)!!.groupValues[1].toLong()
         return buildJsonObject { put("messages", JsonArray(inbox.filter { it.num("id") > after })) }
@@ -121,6 +124,39 @@ class MailboxTest {
         assertEquals(1, box.undo(ID, removed))
         assertEquals(setOf(1L, 3L), box.current.mail.items.map { it.num("id") }.toSet())
     }
+    @Test fun pickupRefreshUpdatesOnlyThisMessageWithoutReplayingIt() = check {
+        gateway.inbox = listOf(message(1) { put("from_user", true); put("peer_thread", "g") })
+        box.restore()
+        until { it.mail.items.isNotEmpty() }
+        val original = box.current.mail.items.single()
+        gateway.pickups = buildJsonObject { put("complete", false); put("received", JsonArray(emptyList())) }
+        val ready = CompletableDeferred<Unit>()
+        val observed = async {
+            val sizes = mutableListOf<Int>()
+            box.watchPickups(original).collect {
+                sizes.add(it.size)
+                ready.complete(Unit)
+            }
+            sizes
+        }
+        withTimeout(10.seconds) { ready.await() }
+        assertFalse(box.current.mail.items.single().yes("peer_received"))
+        gateway.pickups = buildJsonObject {
+            put("complete", true)
+            put("received", JsonArray(listOf(buildJsonObject { put("channel", "Build"); put("ref", "a") })))
+        }
+        box.sync()
+        val sizes = withTimeout(10.seconds) { observed.await() }
+        assertEquals(0, sizes.first())
+        assertEquals(1, sizes.last())
+        assertTrue(box.current.mail.items.single().yes("peer_received"))
+        assertEquals(1L, box.current.mail.cursor)
+        assertTrue(device.shown.isEmpty())
+        box.delete(setOf(1L))
+        assertEquals("Build", box.watchPickups(original).first().single().str("channel"))
+        assertEquals(0, box.current.mail.index.total)
+    }
+
     @Test fun unlinkKeepsHistoryButDropsCredentialsAndNotifications() = check {
         gateway.inbox = listOf(message(2))
         box.restore()

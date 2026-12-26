@@ -183,6 +183,7 @@ internal fun SettingsList(
             keywords = "${UiText.checkUpdates} ${UiText.project} ${UiText.licenses} ${device.version}", extra = {
             inbox.releases.available?.let { Badge(containerColor = palette.primary, contentColor = palette.onPrimary) { Text(UiText.newVersion, Modifier.padding(horizontal = 5.dp, vertical = 3.dp)) } }
         }) { navigate("about") }
+        item(Glyph.HistoryRounded, UiText.storage, keywords = UiText.clearHistory) { navigate("storage") }
     }
 
     val normalScroll = rememberScrollState()
@@ -279,6 +280,7 @@ internal fun SettingsPage(route: String, inbox: Mailbox, s: Snapshot, go: (Strin
     when {
         route == "pair" -> PairForm(inbox, s, back)
         route == "language" -> LanguagePage(inbox.device, back)
+        route == "storage" -> StoragePage(inbox, s, back, alert)
         route == "about" -> About(inbox, go, back, alert)
         route == "licenses" -> Licenses(back)
         route.startsWith("history/") -> {
@@ -293,6 +295,7 @@ internal fun SettingsPage(route: String, inbox: Mailbox, s: Snapshot, go: (Strin
                 }
             }
             archive?.let { box ->
+                DisposableEffect(box) { onDispose { box.closeArchive() } }
                 val saved by box.updates.collectAsState()
                 Home(box, saved, closeArchive = back)
             }
@@ -301,6 +304,65 @@ internal fun SettingsPage(route: String, inbox: Mailbox, s: Snapshot, go: (Strin
         route == "devices" -> MyDevices(inbox, s, back, alert)
         route == "users" -> UserManager(inbox, s, back, alert)
         route == "update" -> ServerUpdate(inbox, back)
+    }
+}
+
+private fun formatSize(bytes: Long): String {
+    if (bytes < 1024 * 1024) return "${bytes / 1024} KiB"
+    val tenths = bytes * 10 / (1024 * 1024)
+    return "${tenths / 10}.${tenths % 10} MiB"
+}
+
+@Composable
+private fun StoragePage(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val account = s.account
+    val ids = listOfNotNull(account?.id) + account?.archives.orEmpty().map { it.str("id") }
+    val sizes = remember(account?.id) { mutableStateMapOf<String, StorageUsage>() }
+    var refresh by remember { mutableIntStateOf(0) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(ids, refresh, s.mail.index.revision) {
+        for (id in ids) {
+            if (id != account?.id && id in sizes) continue
+            try { sizes[id] = inbox.storage(id) }
+            catch (e: Exception) {
+                if (e is CancellationException) throw e
+                alert(UiText.historyError)
+            }
+        }
+    }
+    Page(UiText.storage, back, refresh = { sizes.clear(); refresh++ }) {
+        if (ids.isEmpty()) Text(UiText.noChats, Modifier.padding(16.dp))
+        SettingsRows(ids) { id ->
+            val usage = sizes[id]
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text(if (id == account?.id && s.linked) UiText.currentHistory else UiText.history,
+                    style = MaterialTheme.typography.titleMedium)
+                Text(id, color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(usage?.let { UiText.storageSize(it.messages, formatSize(it.bytes)) } ?: "…",
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton({ selected = id }, enabled = !clearing && usage != null && usage.messages > 0,
+                        colors = ButtonDefaults.textButtonColors(contentColor = palette.error)) { Text(UiText.clearHistory) }
+                }
+            }
+        }
+        Text(UiText.storageHint, Modifier.padding(16.dp), color = palette.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium)
+    }
+    selected?.let { id ->
+        Confirm(UiText.clearHistory, UiText.confirmClear(id), UiText.clear, { selected = null }, destructive = true) {
+            selected = null
+            clearing = true
+            scope.launch {
+                try { sizes[id] = inbox.storage(id, clear = true) }
+                catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    alert(UiText.deleteFailed)
+                } finally { clearing = false }
+            }
+        }
     }
 }
 

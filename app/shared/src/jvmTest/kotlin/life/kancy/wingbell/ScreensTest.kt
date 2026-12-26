@@ -28,7 +28,8 @@ private class MemoryDevice(private val account: Account?, private val mail: Mail
     override fun loadAccount() = account?.encode()?.toString()
     override fun saveAccount(value: String) {}
     override fun loadMail(id: String) = mail.encode().toString()
-    override fun saveMail(id: String, data: String) {}
+    override fun historyPath(id: String) = ":memory:"
+    override fun removeLegacyMail(id: String) {}
     override fun preference(key: String) = saved[key]
     override fun setPreference(key: String, value: String) { saved[key] = value }
     override fun open(url: String) = true
@@ -94,6 +95,13 @@ class ScreensTest {
     private val account = Account("https://push.example.com/", "a".repeat(16), "b".repeat(64), true,
         listOf(row("""{"id":"${"c".repeat(16)}","url":"https://old.example.com/"}""")))
     private val answers = mapOf(
+        "GET /v1/messages/50/pickups" to buildJsonObject {
+            put("received", JsonArray(listOf("审查助手", "发布助手", "文档整理", "构建监控", "测试助手", "设计评审", "服务巡检", "代码分析").mapIndexed { i, name ->
+                buildJsonObject { put("channel", name); put("ref", if (i == 0) "b" else "member-$i") }
+            }))
+            put("complete", true)
+        }.toString(),
+        "GET /v1/messages/51/pickups" to """{"received":[{"channel":"构建助手","ref":"a"},{"channel":"审查助手","ref":"b"}],"complete":false}""",
         "PUT /v1/device" to """{"admin":true,"routes":["fcm"]}""",
         "GET /v1/messages" to """{"messages":[]}""", "POST /v1/ack" to "{}", "POST /v1/reply" to "{}",
         "GET /v1/keys" to """[{"id":"0123456789abcdef","name":"工作电脑","created":$now},{"id":"00000000legacy00","name":"默认","legacy":true},{"id":"0123456700000000","name":"旧手机","created":$now,"device":"${"9".repeat(16)}","device_removed":true}]""",
@@ -178,6 +186,23 @@ class ScreensTest {
         ui.shot("list")
         ui.tap(60, 100, hold = 2); ui.shot("list-selected")
         ui.close()
+    }
+    @Test fun storageShowsUsageAndPreservesPairingAfterClear() {
+        val ui = Ui(route = "storage")
+        try {
+            AppLanguage.restore(ui.inbox.device, "zh-CN")
+            ui.shot("storage")
+            val inbox = ui.inbox
+            val before = checkNotNull(inbox.current.account)
+            runBlocking {
+                assertEquals(mail.items.size, inbox.storage(before.id).messages)
+                assertEquals(0, inbox.storage(before.id, clear = true).messages)
+            }
+            ui.shot("storage-cleared")
+            assertEquals(before, inbox.current.account)
+            assertEquals(mail.groups, inbox.current.mail.groups)
+            assertEquals(mail.cursor, inbox.current.mail.cursor)
+        } finally { ui.close(); AppLanguage.restore(MemoryDevice(null, Mail()), "en") }
     }
     @Test fun dark() { Ui(dark = true).run { shot("list-dark"); tap(200, 100); shot("thread-dark"); close() } }
     @Test fun pairing() {
@@ -331,6 +356,37 @@ class ScreensTest {
         ui.close()
     }
     @Test fun groupThread() { Ui().run { tap(200, 265); shot("group"); tap(364, 30); shot("group-menu"); tap(300, 80); shot("group-edit"); close() } }
+    @Test fun groupPickupsOpenFromAgentStatus() {
+        val broadcast = mail.copy(items = mail.items.map {
+            if (it.num("id") == 50L) it.updated("peer_to", JsonPrimitive("")) else it
+        })
+        val ui = Ui(dark = true, initialMail = broadcast)
+        try {
+            AppLanguage.restore(ui.inbox.device, "zh-CN")
+            ui.tap(200, 265)
+            ui.shot("group-status")
+            ui.tap(338, 586)
+            ui.shot("group-pickups")
+            assertEquals(1, ui.gateway.calls.count { it.first == "GET /v1/messages/50/pickups" })
+            val before = ui.pixels("group-list", 5, 290..712 step 8, 640..1100 step 8)
+            ui.scene.sendPointerEvent(PointerEventType.Scroll, Offset(510f, 850f), scrollDelta = Offset(0f, 6f))
+            val after = ui.pixels("group-scrolled", 20, 290..712 step 8, 640..1100 step 8)
+            assertNotEquals(before, after, "The receipt list should scroll inside the popup")
+        } finally { ui.close(); AppLanguage.restore(MemoryDevice(null, Mail()), "en") }
+    }
+
+    @Test fun groupPickupsOpenFromUserStatus() {
+        val post = message(51, "构建与审查", "我", "请确认构建结果", ""","peer_thread":"g","from_user":true,"read":true""")
+        val ui = Ui(dark = false, initialMail = mail.copy(items = listOf(post)))
+        try {
+            AppLanguage.restore(ui.inbox.device, "zh-CN")
+            ui.tap(200, 100)
+            ui.shot("post-status")
+            ui.tap(273, 717)
+            ui.shot("post-pickups")
+            assertEquals(1, ui.gateway.calls.count { it.first == "GET /v1/messages/51/pickups" })
+        } finally { ui.close(); AppLanguage.restore(MemoryDevice(null, Mail()), "en") }
+    }
     @Test fun selectMessage() { Ui().run { tap(200, 100); tap(200, 450, hold = 2); shot("message-selected"); close() } }
     // Compare only the center of the toolbar, outside the button ripple and blinking caret.
     private fun Ui.toolbar(name: String, frames: Int = 20, left: Boolean = false): List<Int> {

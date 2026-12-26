@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS admin_devices(
 CREATE TABLE IF NOT EXISTS messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, nonce TEXT NOT NULL, spec TEXT NOT NULL,
  created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(agent,nonce));
+CREATE INDEX IF NOT EXISTS messages_expiry ON messages(expires);
 CREATE TABLE IF NOT EXISTS peer_messages(
  msg INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -424,7 +425,7 @@ func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, e
 		s.Channel = "general"
 	}
 	if s.TTL == 0 {
-		s.TTL = 604800
+		s.TTL = b.storage.ttl
 		if s.Task != "" && s.Display != "done" {
 			s.TTL = 900
 		}
@@ -472,9 +473,6 @@ func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, e
 	if err != nil {
 		return out, err
 	}
-	if err = checkStorage(tx, user); err != nil {
-		return Receipt{}, err
-	}
 	var recipients []string
 	avatarChannel := s.Channel
 	if route != nil {
@@ -485,8 +483,8 @@ func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, e
 			return Receipt{}, err
 		}
 		for _, t := range route.broadcast {
-			_, err = tx.Exec("INSERT INTO peer_targets(msg,receiver,sender,recipient,ref) VALUES(?,?,?,?,?)",
-				out.ID, t.receiver, t.sender, t.recipient, t.ref)
+			_, err = tx.Exec("INSERT INTO peer_targets(msg,receiver,sender,recipient,ref,channel) VALUES(?,?,?,?,?,?)",
+				out.ID, t.receiver, t.sender, t.recipient, t.ref, t.channel)
 			if err != nil {
 				return Receipt{}, err
 			}
@@ -540,6 +538,11 @@ func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, e
 		if err != nil {
 			return Receipt{}, err
 		}
+	}
+	// Resolve inherited avatars and create all deliveries before dropping any
+	// earlier records the new message may depend on.
+	if err = b.storage.check(tx, user, out.ID, stamp); err != nil {
+		return Receipt{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, err

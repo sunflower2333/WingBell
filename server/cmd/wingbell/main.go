@@ -161,6 +161,9 @@ func run(args []string) error {
 	if e != nil {
 		return e
 	}
+	if e = b.ConfigureStorage(os.Getenv("WINGBELL_RETENTION_DAYS"), os.Getenv("WINGBELL_OVERFLOW_POLICY")); e != nil {
+		return e
+	}
 	addr := os.Getenv("WINGBELL_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:8787"

@@ -65,6 +65,9 @@ func migrateMessages(db *sql.DB) error {
 			return err
 		}
 	}
+	if _, err = tx.Exec("CREATE INDEX IF NOT EXISTS messages_arrival ON messages(user_id,id)"); err != nil {
+		return err
+	}
 	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM messages WHERE user_id IS NULL)").Scan(&exists); err != nil {
 		return err
 	}

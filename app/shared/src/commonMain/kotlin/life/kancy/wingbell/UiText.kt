@@ -517,23 +517,17 @@ object UiText {
     fun results(count: Int) = local("Results · ${count}", "共 ${count} 条结果", "共 ${count} 筆結果")
     val received get() = local("Received", "已收到", "已收到")
     val notReceived get() = local("Pending", "待接收", "待接收")
+    val noPickups get() = local("No one has received this yet", "暂时无人接收", "暫時無人接收")
+    val pickupsUnavailable get() = local(
+        "The server has no details for this message.",
+        "服务器未提供这条消息的接收记录",
+        "伺服器未提供這則訊息的接收記錄"
+    )
+    val pickupsExpired get() = local(
+        "The server copy has expired.", "服务器上的消息已过期", "伺服器上的訊息已過期"
+    )
+    val unknownMember get() = local("Former member", "原群成员", "原群組成員")
     val sentTo get() = local("to", "发给", "傳送給")
-    val groupReceived get() = local(
-        "All other group members have retrieved this message.",
-        "其他群成员均已拉取这条消息",
-        "其他群組成員都已取得這則訊息"
-    )
-    val groupPending get() = local(
-        "Some group members haven’t retrieved this message yet.",
-        "仍有群成员未拉取这条消息",
-        "仍有群組成員尚未取得這則訊息"
-    )
-    val recipientReceived get() = local("The recipient has retrieved this message.", "接收方已拉取这条消息", "接收方已取得這則訊息")
-    val recipientPending get() = local(
-        "Waiting for the recipient to retrieve this message.",
-        "等待接收方拉取这条消息",
-        "等待接收方取得這則訊息"
-    )
     val checked get() = local("Selected", "已选中", "已選取")
     val unchecked get() = local("Not selected", "未选中", "未選取")
     val answered get() = local("Answered", "已回复", "已回覆")
@@ -598,6 +592,22 @@ object UiText {
     val notOnline get() = local("Disconnected", "实时连接已断开", "即時連線已中斷")
     val revoked get() = local("Device access revoked", "设备权限已撤销", "裝置權限已撤銷")
     val history get() = local("Local history", "本机历史", "本機歷史記錄")
+    val storage get() = local("Storage", "存储管理", "儲存空間管理")
+    val storageHint get() = local(
+        "Synced messages stay on this device after they expire on the server. Storage includes images and database overhead.",
+        "已同步的消息在服务器过期后仍保留在本机。占用空间包含内嵌图片和数据库文件开销。",
+        "已同步的訊息在伺服器到期後仍保留在本機。儲存空間包含內嵌圖片和資料庫檔案開銷。"
+    )
+    val currentHistory get() = local("Current pairing", "当前配对", "目前配對")
+    val clearHistory get() = local("Clear messages", "清空消息", "清空訊息")
+    fun storageSize(count: Int, size: String) = local(
+        "$count messages · $size", "$count 条消息 · $size", "$count 則訊息 · $size"
+    )
+    fun confirmClear(id: String) = local(
+        "Permanently clear messages and embedded images for $id on this device? Pairing, groups and copies on the server and other devices will remain. Sync will not restore cleared messages.",
+        "永久清空本机配对 $id 的消息及内嵌图片？配对、群组、服务器和其他设备上的记录会保留。清空后无法通过刷新恢复。",
+        "永久清空本機配對 $id 的訊息與內嵌圖片？配對、群組、伺服器和其他裝置上的記錄會保留。清空後無法透過重新整理復原。"
+    )
     val app get() = local("App", "应用", "應用程式")
     val about get() = local("About", "关于", "關於")
     val newVersion get() = local("Update available", "有新版本", "有新版本")
@@ -697,9 +707,9 @@ object UiText {
     fun deletedMessages(count: Int) = local("Messages deleted · ${count}", "已删除 ${count} 条消息", "已刪除 ${count} 則訊息")
     fun deletedChats(count: Int) = local("Chats deleted · ${count}", "已删除 ${count} 个会话", "已刪除 ${count} 個對話")
     val partialRestore get() = local(
-        "Some messages expired or have newer updates.",
-        "部分消息已过期或已有新进度",
-        "部分訊息已過期或已有新進度"
+        "Some messages were cleared or replaced by newer updates.",
+        "部分消息已被清空或有了新进度",
+        "部分訊息已被清空或有了新進度"
     )
     val undoFailed get() = local("Couldn’t restore. Check available storage.", "恢复失败，请检查存储空间", "還原失敗，請檢查儲存空間")
     val deleteFailed get() = local("Couldn’t delete. Check available storage.", "删除失败，请检查存储空间", "刪除失敗，請檢查儲存空間")

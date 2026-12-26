@@ -42,8 +42,9 @@ fun Row.choices() = (get("choices") as? JsonArray)?.map { it.jsonPrimitive.conte
 fun Row.waiting() = str("display") == "question" && !yes("answered") && num("expires") > epoch()
 fun Row.channel() = str("channel").takeUnless { it.isBlank() || it == "general" } ?: UiText.defaultChat
 
-data class Thread(val key: String, val name: String, val rows: List<Row>, val group: Row?) {
-    val unread = rows.count { !it.yes("read") }
+data class Thread(val key: String, val name: String, val rows: List<Row>, val group: Row?,
+                  val unread: Int = rows.count { !it.yes("read") },
+                  val anchor: Long? = rows.firstOrNull { it.num("expires") > epoch() }?.num("id")) {
     val latest = rows.firstOrNull()
     val preview by lazy {
         latest?.let { row ->
@@ -62,7 +63,9 @@ fun Mail.threads(): List<Thread> {
     return (rows.keys + chats.keys).map {
         val group = chats[it]
         val messages = rows[it].orEmpty()
-        Thread(it,group?.str("name") ?: messages.firstOrNull()?.channel() ?: UiText.group,messages,group)
+        Thread(it,group?.str("name") ?: messages.firstOrNull()?.channel() ?: UiText.group,messages,group,
+            index.unread[it] ?: messages.count { m -> !m.yes("read") },
+            index.anchors[it] ?: messages.firstOrNull { m -> m.num("expires") > epoch() }?.num("id"))
     }.sortedByDescending { it.time }
 }
 
@@ -126,7 +129,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
     var route by remember { mutableStateOf(if(snapshot.account == null && device.preference("setup") == null) "pair" else "") }
     var open by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf(setOf<String>()) }
-    var deletion by remember { mutableStateOf<Pair<String, Set<Long>>?>(null) }
+    var deletion by remember { mutableStateOf<Pair<String, Set<String>>?>(null) }
     var create by remember { mutableStateOf(false) }
     val archived = closeArchive != null
     val drafts = remember { mutableMapOf<String, Draft>() }
@@ -136,7 +139,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
     var composing by remember { mutableStateOf(false) }
     val pager = rememberPagerState { 3 }
     val threads = remember(snapshot.mail, AppLanguage.current) { snapshot.mail.threads() }
-    val needsReply = if (snapshot.linked) snapshot.mail.items.filter { it.waiting() }.sortedByDescending { it.num("created") } else emptyList()
+    val needsReply = if (snapshot.linked) snapshot.mail.index.questions else 0
     val focused by inbox.focus.collectAsState()
     LaunchedEffect(snapshot.problem) {
         snapshot.problem?.let { notice.showSnackbar(it); inbox.dismissProblem() }
@@ -159,7 +162,8 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
     }
     LaunchedEffect(focused, snapshot.mail.cursor) {
         if (focused == null) return@LaunchedEffect
-        val target = snapshot.mail.items.firstOrNull { it.num("id") == focused }
+        if (snapshot.account == null) return@LaunchedEffect
+        val target = snapshot.mail.items.firstOrNull { it.num("id") == focused } ?: inbox.read { rows(listOf(focused!!)).firstOrNull() }
         if (target == null) {
             // The notification may arrive before its message; the sync moves the cursor.
             if (snapshot.mail.cursor >= focused!!) {
@@ -186,7 +190,6 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
         }
     }
     BackHandler(archived || route.isNotEmpty() || open != null || selection.isNotEmpty() || search.active != null || pager.currentPage != 0) { back() }
-    var sessionCount by remember { mutableIntStateOf(1) }
     val alert: (String)->Unit = { msg -> scope.launch { notice.currentSnackbarData?.dismiss(); notice.showSnackbar(msg) } }
     val clipboard = LocalClipboardManager.current
     val links: (String) -> Unit = remember {
@@ -199,25 +202,27 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
             }
         }
     }
-    fun remove(ids: Set<Long>, sessions: Int? = null) {
+    fun remove(ids: Set<Long>, chats: Set<String>? = null) {
         val previous = open
         scope.launch {
             try {
-                val deleted = inbox.delete(ids)
+                val owner = snapshot.account?.id ?: return@launch
+                val deleted = inbox.delete(if (chats == null) ids else inbox.read { chatKeys(chats) })
                 selection = emptySet()
-                if (thread != null && thread.group == null && thread.rows.all { it.num("id") in ids }) open = null
-                if (deleted.isEmpty()) return@launch alert(UiText.messageChanged)
-                val label = if (sessions == null) UiText.deletedMessages(deleted.size) else UiText.deletedChats(sessions)
+                if (deleted.size == 0) return@launch alert(UiText.messageChanged)
+                val label = if (chats == null) UiText.deletedMessages(deleted.size) else UiText.deletedChats(chats.size)
                 undo.currentSnackbarData?.dismiss()
-                if (undo.showSnackbar(label, UiText.undo,duration=SnackbarDuration.Short)!=SnackbarResult.ActionPerformed) return@launch
                 try {
-                    val restored = inbox.undo(snapshot.account?.id.orEmpty(),deleted)
+                    if (undo.showSnackbar(label, UiText.undo,duration=SnackbarDuration.Short)!=SnackbarResult.ActionPerformed) return@launch
+                    val restored = inbox.undo(owner,deleted)
                     if (open == null && pager.currentPage == 0 && !searching && selection.isEmpty() &&
                         inbox.current.mail.threads().any { it.key == previous }) open = previous
                     if (restored < deleted.size) alert(UiText.partialRestore)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     alert(UiText.undoFailed)
+                } finally {
+                    withContext(NonCancellable) { inbox.discard(owner, deleted) }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -235,18 +240,17 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
             val conversationList: @Composable () -> Unit = {
                 val list = threads
                 val picked = threads.filter { it.key in selection }
-                val selectedIds = picked.flatMap { it.rows }.map { it.num("id") }.toSet()
-                val canGroup = picked.size>=2 && picked.none { it.key.startsWith("peer/") }
+                val selectedChats = picked.mapTo(mutableSetOf()) { it.key }
+                val canGroup = picked.size>=2 && picked.none { it.key.startsWith("peer/") || it.anchor == null }
                 val actions = buildList<Pair<String,()->Unit>> {
                     if (selection.isNotEmpty()) {
                         if (snapshot.linked && canGroup) add(UiText.createGroup to { create=true })
                         val all = list.all { it.key in selection }
                         add((if (all) UiText.deselectAll else UiText.selectAll) to { selection=if(all) emptySet() else list.map { it.key }.toSet() })
-                        add(UiText.markRead to { scope.launch { runCatching { inbox.mark(selectedIds) }.onFailure { alert(failureMessage(it)) } }; selection=emptySet() })
-                        if (selectedIds.isNotEmpty()) add(UiText.delete to {
+                        add(UiText.markRead to { scope.launch { runCatching { inbox.mark(inbox.read { chatKeys(selectedChats) }) }.onFailure { alert(failureMessage(it)) } }; selection=emptySet() })
+                        if (picked.any { it.latest != null }) add(UiText.delete to {
                             val names = picked.singleOrNull()?.let { UiText.quoted(it.name) } ?: UiText.theseChats(picked.size)
-                            sessionCount = picked.size
-                            deletion = names to selectedIds
+                            deletion = names to selectedChats
                         })
                     }
                 }
@@ -323,7 +327,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
             }
             val detail: @Composable (Thread?)->Unit = { item ->
                 if (item != null) key(item.key) {
-                    Messages(inbox,snapshot,item,item.rows,if(wide) null else ({open=null}),::remove,alert,
+                    Messages(inbox,snapshot,item,if(wide) null else ({open=null}),::remove,alert,
                         searchState = search, target = SearchTarget.Chat,
                         draft = drafts.getOrPut(item.key) { Draft() }, archived = archived)
                 } else ConversationCanvas {
@@ -334,7 +338,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
                 HorizontalPager(pager,modifier=Modifier.fillMaxSize(),userScrollEnabled=selection.isEmpty() && !wide && !archived && search.active == null) { index ->
                     when(index) {
                         0 -> if(wide) detail(thread) else conversationList()
-                        1 -> Messages(inbox,snapshot,null,needsReply,null,::remove,alert,
+                        1 -> Messages(inbox,snapshot,null,null,::remove,alert,
                             searchState = search, target = SearchTarget.Pending, onComposing = { composing = it })
                         2 -> SettingsList(inbox, snapshot, { route = it }, alert, search)
                     }
@@ -343,7 +347,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
             val inboxPane: @Composable () -> Unit = {
                 SearchPane(searching) { active ->
                     if (active) {
-                        Messages(inbox, snapshot, null, snapshot.mail.items, null, ::remove, alert,
+                        Messages(inbox, snapshot, null, null, ::remove, alert,
                             archived = archived, searchState = search, target = SearchTarget.Inbox)
                     } else if (wide) conversationList() else pages()
                 }
@@ -364,7 +368,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
                     exit = fadeOut(tween(125)) + slideOutVertically(tween(160)) { it / 3 }
                 ) {
                     Box(Modifier.fillMaxWidth()) {
-                        Dock(fog, pager.currentPage, needsReply.size, ::selectTab,
+                        Dock(fog, pager.currentPage, needsReply, ::selectTab,
                             dockTarget.label, { search.open(dockTarget) }, hasUpdate = inbox.releases.available != null)
                     }
                 }
@@ -401,11 +405,11 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
         }
         SnackbarHost(notice,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=92.dp).widthIn(max=440.dp))
     }
-    deletion?.let { (names, ids) ->
+    deletion?.let { (names, chats) ->
         AlertDialog(onDismissRequest = { deletion = null }, title = { Text(UiText.deleteChatsTitle) },
-            text = { Text(UiText.deleteChatsDetails(names, ids.size)) },
+            text = { Text(UiText.deleteChatsDetails(names, chats.sumOf { snapshot.mail.index.counts[it] ?: 0 })) },
             confirmButton = {
-                Button({ deletion=null; remove(ids, sessionCount) }, colors = ButtonDefaults.buttonColors(containerColor = palette.error, contentColor = palette.onError)) { Text(UiText.deleteChat) }
+                Button({ deletion=null; remove(emptySet(), chats) }, colors = ButtonDefaults.buttonColors(containerColor = palette.error, contentColor = palette.onError)) { Text(UiText.deleteChat) }
             },
             dismissButton = { TextButton({deletion=null}) { Text(UiText.cancel) } })
     }

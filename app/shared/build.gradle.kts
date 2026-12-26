@@ -19,6 +19,7 @@ kotlin {
     }
     sourceSets {
         commonMain.dependencies {
+            implementation("androidx.sqlite:sqlite-bundled:2.6.2")
             implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
             implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
             api("org.jetbrains.compose.material3:material3:1.13.0")

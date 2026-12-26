@@ -17,6 +17,11 @@ func migrateDevices(db *sql.DB) error {
 		{"devices", "created_at", "ALTER TABLE devices ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"},
 		{"grants", "replaces_device", "ALTER TABLE grants ADD COLUMN replaces_device TEXT REFERENCES devices(id) ON DELETE CASCADE"},
 		{"messages", "confirmed", "ALTER TABLE messages ADD COLUMN confirmed TEXT"},
+		// Keep the channel as it was when the agent sent a group message.
+		{"peer_targets", "channel", `ALTER TABLE peer_targets ADD COLUMN channel TEXT NOT NULL DEFAULT '';
+ UPDATE peer_targets AS t SET channel=coalesce((
+ SELECT pm.channel FROM peer_messages p JOIN peer_members pm ON pm.group_id=p.group_id
+ WHERE p.msg=t.msg AND pm.ref=t.ref LIMIT 1),'')`},
 		// Not a foreign key: a key outlives its device unless revoked with it.
 		{"api_keys", "device", "ALTER TABLE api_keys ADD COLUMN device TEXT"},
 	} {

@@ -111,13 +111,13 @@ class BellApplication : Application(), Device {
         scope.launch {
             inbox.restore()
             inbox.updates.collect { s ->
-                val now = epoch()
-                val rows = s.mail.items.filter { it.num("expires") > now }
+                val index = s.mail.index
+                val unread = index.unread.values.sum()
                 val status = if (s.linked) mapOf(
                     "connection" to if (s.online) "connected" else if (s.retrying) "reconnecting" else "disconnected",
-                    "read" to rows.count { it.yes("read") },
-                    "unread" to rows.count { !it.yes("read") },
-                    "pending" to rows.count { it.waiting() }
+                    "read" to index.total - unread,
+                    "unread" to unread,
+                    "pending" to index.questions
                 ) else null
                 if (s.ready) InboxRuntime.setReceiving(this@BellApplication, status)
                 if (s.linked) {
@@ -157,12 +157,8 @@ class BellApplication : Application(), Device {
     override fun loadMail(id: String) = try {
         file(id).readFully().decodeToString()
     } catch (_: java.io.FileNotFoundException) { null }
-    override fun saveMail(id: String, data: String) {
-        val target = file(id)
-        val out = target.startWrite()
-        try { out.write(data.encodeToByteArray()); target.finishWrite(out) }
-        catch (e: Exception) { target.failWrite(out); throw e }
-    }
+    override fun historyPath(id: String) = File(noBackupFilesDir, "$id.sqlite").absolutePath
+    override fun removeLegacyMail(id: String) = file(id).delete()
     override fun preference(key: String): String? {
         prefs.getString(key, null)?.let { return it }
         val legacy = when {
@@ -198,6 +194,7 @@ class BellApplication : Application(), Device {
         return launch(intent) || launch(info)
     }
     override fun cancel(account: Account, item: Row) = notices.cancel(tag(account, item))
+    override fun dismissMessages(account: Account) = notices.dismissMessages(account.id)
     override fun clear() = notices.clear()
     override fun notificationsAllowed() =
         getSystemService(android.app.NotificationManager::class.java).let { Build.VERSION.SDK_INT < 24 || it.areNotificationsEnabled() }

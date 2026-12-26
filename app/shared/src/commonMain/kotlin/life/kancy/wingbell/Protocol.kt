@@ -100,7 +100,8 @@ data class Mail(
     val cursor: Long = 0L,
     val avatarCursor: Long = 0L,
     val pending: Map<String, String> = emptyMap(),
-    val private: Boolean = true
+    val private: Boolean = true,
+    val index: HistoryIndex = HistoryIndex()
 ) {
     fun encode() = buildJsonObject {
         put("items", JsonArray(items))
@@ -124,9 +125,10 @@ data class Mail(
         }
     }
 
-    fun query(): String {
-        val waiting = items.filter { (it.yes("from_user") || it.containsKey("peer_thread")) && !it.yes("peer_received") }
-            .joinToString(",") { it.str("id") }
+    fun query(ids: List<Long> = items.filter {
+        (it.yes("from_user") || it.containsKey("peer_thread")) && !it.yes("peer_received")
+    }.map { it.num("id") }): String {
+        val waiting = ids.take(300).joinToString(",")
         return "/v1/messages?after=$cursor&avatar_after=$avatarCursor" + if (waiting.isEmpty()) "" else "&peer_pending=$waiting"
     }
     fun merge(page: Row, now: Long): Mail {
@@ -145,15 +147,16 @@ data class Mail(
         for (msg in page.rows("messages")) {
             val id = msg.num("id")
             if (id <= last) continue
+            last = id
+            if (msg.num("expires") <= now) continue
             val task = msg.str("task_id")
             // Agents may share a channel name and task ID, so match the conversation.
             if (task.isNotEmpty()) list.removeAll { it.str("task_id") == task && it.thread() == msg.thread() }
             if (!msg.yes("from_user")) ack[id.toString()] = "received"
             list.add(0, if (msg.yes("from_user")) msg.updated("read", JsonPrimitive(true)) else msg)
-            last = id
         }
         return copy(
-            items = list.filter { it.num("expires") > now }.take(300),
+            items = list,
             groups = if (page["groups"] is JsonArray) page.rows("groups") else groups,
             avatars = JsonObject(avatars + changed.associate { it.str("ref") to it.getValue("avatar") }),
             avatarCursor = changed.lastOrNull()?.num("revision") ?: avatarCursor,

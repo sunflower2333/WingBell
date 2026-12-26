@@ -94,7 +94,7 @@ func TestUpgradeRemovesOrphanedAccess(t *testing.T) {
 		}
 	}
 	for _, q := range []string{
-		"PRAGMA foreign_keys=OFF", "DELETE FROM users WHERE id='gone'", "DROP INDEX messages_user",
+		"PRAGMA foreign_keys=OFF", "DELETE FROM users WHERE id='gone'", "DROP INDEX messages_user", "DROP INDEX messages_arrival",
 		"ALTER TABLE messages DROP COLUMN user_id", "ALTER TABLE messages DROP COLUMN size", "ALTER TABLE api_keys DROP COLUMN device",
 	} {
 		if _, err = db.Exec(q); err != nil {

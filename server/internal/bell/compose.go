@@ -154,7 +154,7 @@ func (b *Bell) compose(w http.ResponseWriter, r *http.Request, user string) {
 		fail(w, 500, "cannot check post")
 		return
 	}
-	post := postSpec{FromUser: true, PeerThread: input.Group, Send: Send{Body: input.Body, Title: "我", Priority: "normal", TTL: 604800}}
+	post := postSpec{FromUser: true, PeerThread: input.Group, Send: Send{Body: input.Body, Title: "我", Priority: "normal", TTL: b.storage.ttl}}
 	var targets []groupSession
 	if input.Group == "" {
 		session, preset, ok := directSession(tx, user, input.Source, active)
@@ -219,7 +219,7 @@ func (b *Bell) compose(w http.ResponseWriter, r *http.Request, user string) {
 		result.ID, err = res.LastInsertId()
 	}
 	if err == nil {
-		err = checkStorage(tx, user)
+		err = b.storage.check(tx, user, result.ID, stamp)
 	}
 	if errors.Is(err, errFull) {
 		fail(w, 429, err.Error())

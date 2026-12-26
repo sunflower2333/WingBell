@@ -655,6 +655,34 @@ paths:
                             revision: {type: integer, format: int64}
                             ref: {type: string}
                             avatar: {type: string, description: 'A preset or png: followed by a base64 PNG thumbnail up to 128 pixels square.'}
+  /v1/messages/{id}/pickups:
+    get:
+      summary: List agents that have fetched a group message delivered to this device
+      security: [{device: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Only recipients returned by read_messages are listed. The sender and phone read state do not count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received, complete]
+                properties:
+                  complete: {type: boolean, description: All original target agents have fetched this message.}
+                  received:
+                    type: array
+                    items:
+                      type: object
+                      required: [channel, ref]
+                      properties:
+                        channel: {type: string, description: Channel at send time. May be empty for a legacy recipient.}
+                        ref: {type: string, description: Opaque avatar reference.}
+        '400': {description: Invalid message ID}
+        '401': {description: Device authorization required}
+        '404': {description: Missing, expired or unavailable group message}
+        '429': {description: Device rate limit exceeded}
   /v1/messages/{id}:
     get:
       summary: Check the inbox receipt for a message sent with this key
@@ -887,5 +915,5 @@ components:
           items: {type: string, minLength: 1, maxLength: 16}
         progress: {type: integer, minimum: 0, maximum: 100, description: Percentage for live events}
         priority: {type: string, enum: [normal, high, urgent], default: normal}
-        ttl_seconds: {type: integer, minimum: 1, maximum: 2592000, description: Defaults to 900 for active tasks and 604800 otherwise}
+        ttl_seconds: {type: integer, minimum: 1, maximum: 2592000, description: Defaults to 900 for active tasks. Other messages use WINGBELL_RETENTION_DAYS (7 days by default).}
         idempotency_key: {type: string, description: Stable event ID for this key up to 128 bytes}

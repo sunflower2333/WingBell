@@ -26,8 +26,8 @@ internal fun GroupEditor(inbox: Mailbox, threads: List<Thread>, group: Row?, ini
         val all = buildMap {
             members.forEach { put("ref/" + it.str("ref"), Candidate(it.channel(), it.num("message_id"), mail.avatars.str(it.str("ref")))) }
             threads.forEach { thread ->
-                if (!thread.key.startsWith("peer/") && thread.latest != null)
-                    put(thread.key, Candidate(thread.name, thread.latest.num("id"), mail.avatar(thread.latest)))
+                if (!thread.key.startsWith("peer/") && thread.latest != null && thread.anchor != null)
+                    put(thread.key, Candidate(thread.name, thread.anchor, mail.avatar(thread.latest)))
             }
         }
         all.toList().sortedByDescending { it.first in checked }

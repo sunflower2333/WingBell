@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.datetime.*
 import kotlinx.serialization.json.*
 import top.yukonga.miuix.kmp.blur.*
@@ -64,7 +65,7 @@ internal fun Refreshable(
     }
 }
 
-private val searchFields = listOf("channel", "title", "body", "peer_subject", "peer_from", "peer_to")
+internal val searchFields = listOf("channel", "title", "body", "peer_subject", "peer_from", "peer_to")
 
 internal fun Row.matches(query: String, day: LocalDate?): Boolean {
     if (day != null && dayOf(num("created")) != day) return false
@@ -85,7 +86,7 @@ internal enum class SearchTarget {
 }
 
 private sealed interface MessageContent {
-    class Results(val rows: List<Row>) : MessageContent
+    class Results(val keys: List<Long>, val rows: Map<Long, Row>) : MessageContent
     data object Empty : MessageContent
     data class NoMatch(val byDate: Boolean) : MessageContent
 }
@@ -108,7 +109,7 @@ internal class SearchState {
 }
 
 @Composable
-internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages:List<Row>, back:(()->Unit)?,
+internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, back:(()->Unit)?,
              remove:(Set<Long>)->Unit, alert:(String)->Unit,
              searchState: SearchState, target: SearchTarget, onComposing:(Boolean)->Unit={},
              archived:Boolean=false, draft:Draft=remember { Draft() }) {
@@ -128,29 +129,53 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
     var date by remember(search) { mutableStateOf<LocalDate?>(null) }
     var showDate by remember(search) { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
-    val visible = remember(messages, query, date, AppLanguage.current) {
-        if (query.isBlank() && date == null) messages else messages.filter { it.matches(query, date) }
+    val focus by inbox.focus.collectAsState()
+    val filter = HistoryFilter(thread?.key, pending && !globalSearch, query, date)
+    val revision = snapshot.mail.index.revision
+    var results by remember(inbox, thread?.key) { mutableStateOf(MessageContent.Results(emptyList(), emptyMap())) }
+    LaunchedEffect(inbox, filter, revision, snapshot.linked) {
+        if (snapshot.account == null || (filter.pending && !snapshot.linked)) {
+            results = MessageContent.Results(emptyList(), emptyMap())
+            return@LaunchedEffect
+        }
+        try {
+            if (filter.query.isNotBlank() && !filter.pending && snapshot.mail.index.total > 1000) delay(120)
+            val keys = inbox.read { keys(filter) }
+            // Keep a page on either side of the viewport. Searching, jumping and
+            // selecting all use keys, so an image-heavy thread never loads in full.
+            val pageSize = 24
+            snapshotFlow { scroll.firstVisibleItemIndex / pageSize }.collectLatest { page ->
+                val from = ((page - 1) * pageSize).coerceIn(0, keys.size)
+                val end = ((page + 2) * pageSize).coerceAtMost(keys.size)
+                val wanted = keys.subList(from, end).toMutableSet()
+                focus?.let { if (it in keys) wanted.add(it) }
+                val loaded = inbox.read { rows(wanted) }.associateBy { it.num("id") }
+                results = MessageContent.Results(keys, loaded)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            alert(failureMessage(e))
+        }
     }
+    val visible = results.keys
     val body = when {
-        visible.isNotEmpty() -> remember(visible) { MessageContent.Results(visible) }
+        visible.isNotEmpty() -> results
         search -> MessageContent.NoMatch(date != null)
         else -> MessageContent.Empty
     }
-    LaunchedEffect(query, date) { if (search && visible.isNotEmpty()) scroll.scrollToItem(0) }
+    LaunchedEffect(query, date) { if (search) scroll.scrollToItem(0) }
     var reading by remember { mutableStateOf<Long?>(null) }
-    val article = visible.firstOrNull { it.num("id") == reading }
-    LaunchedEffect(snapshot.linked, messages, draft.reply) {
+    val article = results.rows[reading]
+    LaunchedEffect(snapshot.linked, revision, draft.reply) {
         val question = draft.reply ?: return@LaunchedEffect
-        if (!snapshot.linked || messages.none { it.num("id") == question.num("id") && it.waiting() }) draft.clear()
+        if (!snapshot.linked || !inbox.read { rows(listOf(question.num("id"))).any { it.waiting() } }) draft.clear()
     }
-    val ids = remember(visible) { visible.mapTo(mutableSetOf()) { it.num("id") } }
+    val ids = remember(visible) { visible.toSet() }
     LaunchedEffect(ids) {
         selected = selected.intersect(ids)
         if (reading !in ids) reading = null
-        val quoteId = draft.quote?.num("id")
-        if (quoteId != null && messages.none { it.num("id") == quoteId }) draft.quote = null
+        if (!search && draft.quote?.num("id") !in ids) draft.quote = null
     }
-    val focus by inbox.focus.collectAsState()
     val focusManager = LocalFocusManager.current
     fun closeSearch() {
         if (searchState.active == target) {
@@ -164,20 +189,22 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
     BackHandler(article != null || searchState.active == target || draft.reply!=null || selected.isNotEmpty()) {
         when { article != null -> reading=null;selected.isNotEmpty()->selected=emptySet();draft.reply!=null ->draft.clear();else->closeSearch() }
     }
-    LaunchedEffect(focus,thread?.key,visible.firstOrNull()?.num("id")) {
+    LaunchedEffect(focus,thread?.key,visible.firstOrNull()) {
         if(focus!=null && !pending) {
-            val index=visible.indexOfFirst { it.num("id")==focus }
+            val index=visible.indexOf(focus)
             if(index>=0){
                 scroll.scrollToItem(index)
-                if(visible[index].waiting())draft.reply=visible[index]
+                val row = results.rows[focus] ?: inbox.read { rows(listOf(visible[index])).firstOrNull() }
+                if(row?.waiting() == true) draft.reply = row
                 inbox.focus.value=null
             }
         } else if(!pending && scroll.firstVisibleItemIndex<=1 && visible.isNotEmpty())scroll.scrollToItem(0)
     }
     val actions=buildList<Pair<String,()->Unit>> {
         if(selected.isNotEmpty()){
-            if(!pending && !archived && selected.size==1 && snapshot.linked) add(UiText.quote to {
-                draft.reply=null;draft.quote=visible.firstOrNull{it.num("id") in selected};selected=emptySet()
+            val quoted = selected.singleOrNull()?.let { results.rows[it] }
+            if(!pending && !archived && quoted != null && quoted.num("expires") > epoch() && snapshot.linked) add(UiText.quote to {
+                draft.reply=null;draft.quote=quoted;selected=emptySet()
                 closeSearch()
             })
             add((if(selected==ids)UiText.deselectAll else UiText.selectAll) to {selected=if(selected==ids) emptySet() else ids})
@@ -185,7 +212,7 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
         } else{
             if(thread?.group!=null && snapshot.linked && !archived)add(UiText.manageGroup to {edit=true})
             if (!search) add(UiText.search to { searchState.open(target) })
-            add(UiText.markAllRead to {mark(messages.map{it.num("id")}.toSet())})
+            add(UiText.markAllRead to { mark(ids) })
         }
     }
     var pull by remember { mutableFloatStateOf(0f) }
@@ -233,7 +260,7 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
     val space by animateDpAsState(if(status.isNotEmpty()) 50.dp else with(density){pull.toDp()})
     var barHeight by remember { mutableStateOf(0.dp) }
     val canSend = article == null && !search && selected.isEmpty() && snapshot.linked && !archived &&
-        (thread?.group!=null || thread?.key?.startsWith("peer/")==false || draft.reply!=null)
+        (thread?.group!=null || (thread?.anchor != null && !thread.key.startsWith("peer/")) || draft.reply!=null)
     val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val dockSpace = if (pending && !split && !search && selected.isEmpty()) 88.dp else 10.dp
     val bottomSpace = if (canSend) maxOf(76.dp, barHeight) else dockSpace
@@ -247,7 +274,7 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
             background = if (pending) androidx.compose.ui.graphics.SolidColor(pageColor) else conversationWash(),
             field = if(article == null && search && selected.isEmpty()) {{
                 SearchBox(query, { query = it }, ::closeSearch, if (date == null) target.label else UiText.keyword) {
-                    DateFilter(date?.toString(), if (messages.isEmpty()) null else ({ showDate = true }), { date = null })
+                    DateFilter(date?.toString(), if (snapshot.mail.index.total == 0) null else ({ showDate = true }), { date = null })
                 }
             }} else null
         ) { top ->
@@ -281,16 +308,20 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
                     }
                     return@AnimatedContent
                 }
-                val rows = content.rows
+                val rows = content.keys
                 LazyColumn(Modifier.fillMaxSize(),state=scroll,reverseLayout=!pending,
                     contentPadding=PaddingValues(start=16.dp,end=16.dp,top=top+6.dp,bottom=bottomSpace+systemBottom+4.dp+space),
                     verticalArrangement=Arrangement.spacedBy(12.dp,if(pending)Alignment.Top else Alignment.Bottom)) {
                     if(search && !pending) item(key="results") { ResultCount(rows.size) }
-                    itemsIndexed(rows,key={_,m->m.num("id")}) { index,m ->
-                        val id=m.num("id")
+                    itemsIndexed(rows,key={_,id->id}) { index,id ->
+                        val m = content.rows[id]
+                        if (m == null) {
+                            Spacer(Modifier.fillMaxWidth().height(100.dp))
+                            return@itemsIndexed
+                        }
                         val active=id in selected || draft.reply?.num("id")==id
                         val stamp=m.num("created")
-                        val older=rows.getOrNull(if(pending)index-1 else index+1)
+                        val older=content.rows[rows.getOrNull(if(pending)index-1 else index+1)]
                         fun toggle(){selected=if(id in selected)selected-id else selected+id}
                         Column {
                             if(older==null || dayOf(older.num("created"))!=dayOf(stamp)) {
@@ -300,16 +331,15 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
                                     HorizontalDivider(color=palette.outlineVariant.copy(alpha=.6f))
                                 }
                             }
-                            MessageCard(m,snapshot.mail,active,pending,snapshot.linked,selected.isNotEmpty(),
+                            MessageCard(m,snapshot.mail,active,pending,snapshot.linked,selected.isNotEmpty(),inbox,
                                 onClick={
                                     if(selected.isNotEmpty())toggle() else {
                                         if(!m.yes("read"))mark(setOf(id))
                                         if (globalSearch && !archived) {
                                             closeSearch()
                                             inbox.focus.value = id
-                                        } else if(snapshot.linked && !archived && m.str("display")=="question") {
-                                            if (!m.waiting()) draft.clear()
-                                            else if (!draft.sending && draft.reply?.num("id") != id) {draft.clear();draft.reply=m}
+                                        } else if(snapshot.linked && !archived && m.waiting()) {
+                                            if (!draft.sending && draft.reply?.num("id") != id) {draft.clear();draft.reply=m}
                                             closeSearch()
                                         } else reading=id
                                     }
@@ -327,7 +357,11 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
                     SelectionContainer {
                         Column(Modifier.widthIn(max=760.dp).fillMaxSize().verticalScroll(rememberScrollState())
                             .padding(start=22.dp,end=22.dp,top=top+18.dp,bottom=32.dp+systemBottom)) {
-                            if (message.str("peer_from").isNotBlank()) Box(Modifier.padding(bottom = 10.dp)) { PeerHeader(message, snapshot.mail) }
+                            if (message.str("peer_from").isNotBlank()) Box(Modifier.padding(bottom = 10.dp)) {
+                                PeerHeader(message, snapshot.mail, inbox.takeIf { snapshot.linked })
+                            } else if (message.yes("from_user") && message.str("peer_thread").isNotBlank()) {
+                                Box(Modifier.align(Alignment.End)) { PickupBadge(inbox.takeIf { snapshot.linked }, message, snapshot.mail) }
+                            }
                             Text(message.str("peer_subject").ifBlank {message.str("title")},
                                 style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Bold)
                             Text(dayLabel(message.num("created"))+"  "+shortTime(message.num("created"),false),
@@ -368,13 +402,16 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
         }
     }
     if(showDate) {
-        val days = remember(messages) { messages.map { dayOf(it.num("created")) }.toSet() }
+        val days by produceState<Set<LocalDate>?>(null, inbox, thread?.key) {
+            value = inbox.read { days(filter.copy(day = null, query = "")) }
+        }
+        val available = days ?: return
         fun utc(day: LocalDate) = day.atStartOfDayIn(TimeZone.UTC).toEpochMilliseconds()
         val picker=rememberDatePickerState(
-            initialSelectedDateMillis = (date ?: days.maxOrNull())?.let(::utc),
-            selectableDates = remember(days) { object : SelectableDates {
+            initialSelectedDateMillis = (date ?: available.maxOrNull())?.let(::utc),
+            selectableDates = remember(available) { object : SelectableDates {
                 override fun isSelectableDate(utcTimeMillis: Long) =
-                    Instant.fromEpochMilliseconds(utcTimeMillis).toLocalDateTime(TimeZone.UTC).date in days
+                    Instant.fromEpochMilliseconds(utcTimeMillis).toLocalDateTime(TimeZone.UTC).date in available
             } })
         DatePickerDialog({showDate=false},confirmButton={TextButton({
             date=picker.selectedDateMillis?.let { Instant.fromEpochMilliseconds(it).toLocalDateTime(TimeZone.UTC).date }
@@ -425,7 +462,78 @@ private fun Received(received: Boolean, color: Color = if (received) palette.pri
 }
 
 @Composable
-private fun PeerHeader(m: Row, mail: Mail) {
+private fun PickupBadge(inbox: Mailbox?, message: Row, mail: Mail) {
+    val received = message.yes("peer_received")
+    if (inbox == null || message.str("peer_thread").isBlank()) {
+        val muted = message.yes("from_user") || !received
+        Received(received, if (muted) palette.onSurfaceVariant else palette.primary)
+        return
+    }
+    val id = message.num("id")
+    var expanded by remember(id) { mutableStateOf(false) }
+    Box {
+        Row(Modifier.clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button) { expanded = true }
+            .heightIn(min = 30.dp).padding(horizontal = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Received(received)
+            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp), palette.onSurfaceVariant)
+        }
+        DropdownMenu(expanded, { expanded = false }, modifier = Modifier.width(232.dp).heightIn(max = 300.dp),
+            shape = RoundedCornerShape(20.dp), containerColor = palette.surfaceContainerHigh) {
+            PickupList(inbox, message, mail)
+        }
+    }
+}
+
+/** The server returns only actual pickups. Never infer them from today's membership. */
+@Composable
+private fun PickupList(inbox: Mailbox, message: Row, mail: Mail) {
+    val id = message.num("id")
+    var members by remember(id) { mutableStateOf<List<Row>?>(null) }
+    var problem by remember(id) { mutableStateOf<String?>(null) }
+    val expired = message.num("expires") <= epoch()
+    LaunchedEffect(id, expired, inbox) {
+        if (expired) return@LaunchedEffect
+        try {
+            inbox.watchPickups(message).collect { members = it }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            problem = if (e is ApiError && e.status == 404) UiText.pickupsUnavailable else failureMessage(e)
+        }
+    }
+    Text(UiText.received + (members?.takeIf { it.isNotEmpty() }?.let { " · ${it.size}" } ?: ""),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        style = MaterialTheme.typography.titleSmall, color = palette.primary)
+    val hint = when {
+        expired -> UiText.pickupsExpired
+        problem != null -> problem
+        members?.isEmpty() == true -> UiText.noPickups
+        else -> null
+    }
+    when {
+        hint != null -> Text(hint, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            color = palette.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        members == null -> Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
+        else -> members.orEmpty().forEach { member ->
+            val name = member.str("channel").ifBlank { UiText.unknownMember }
+            val ref = member.str("ref")
+            val picture = mail.avatars.str(ref).ifBlank {
+                mail.items.firstOrNull { it.str("avatar_ref") == ref }?.str("avatar").orEmpty()
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Avatar(name, picture, 32.dp)
+                Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeerHeader(m: Row, mail: Mail, inbox: Mailbox?) {
     val from = m.str("peer_from")
     val to = m.str("peer_to")
     @Composable fun RowScope.member(name: String, avatar: String) =
@@ -444,21 +552,12 @@ private fun PeerHeader(m: Row, mail: Mail) {
             }
         }
         Spacer(Modifier.width(6.dp))
-        val received = m.yes("peer_received")
-        TooltipBox(TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), {
-            PlainTooltip {
-                Text(when {
-                    to.isBlank() -> if (received) UiText.groupReceived else UiText.groupPending
-                    received -> UiText.recipientReceived
-                    else -> UiText.recipientPending
-                })
-            }
-        }, rememberTooltipState()) { Received(received) }
+        PickupBadge(inbox, m, mail)
     }
 }
 
 @Composable
-private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Boolean,selecting:Boolean,onClick:()->Unit,onHold:()->Unit) {
+private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Boolean,selecting:Boolean,inbox:Mailbox,onClick:()->Unit,onHold:()->Unit) {
     val owner=m.yes("from_user")
     val shape=RoundedCornerShape(20.dp)
     val tone by animateColorAsState(when {
@@ -471,7 +570,8 @@ private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Bo
         .border(1.dp,if(active)palette.primary else if(pending) palette.outlineVariant else palette.onSurface.copy(alpha=.065f),shape)
         .combinedClickable(onLongClick=onHold,onClick=onClick).padding(horizontal=15.dp,vertical=12.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)){
-        if (m.str("peer_from").isNotBlank()) PeerHeader(m, mail)
+        val details = inbox.takeIf { linked && !selecting }
+        if (m.str("peer_from").isNotBlank()) PeerHeader(m, mail, details)
         else if (pending) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             Avatar(m.channel(), mail.avatar(m), 26.dp)
             Text(m.channel(),color=palette.primary,style=MaterialTheme.typography.labelLarge,
@@ -484,7 +584,7 @@ private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Bo
             Text(m.str("peer_subject").ifEmpty { m.str("title") },Modifier.weight(1f).padding(end=10.dp),
                 style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
             // Peer messages already carry this receipt in their header.
-            if (owner && m.str("peer_from").isBlank()) Received(m.yes("peer_received"), palette.onSurfaceVariant)
+            if (owner && m.str("peer_from").isBlank()) PickupBadge(details, m, mail)
             if(!m.yes("read") && !selecting) Box(Modifier.padding(start=6.dp).size(8.dp).background(palette.primary,CircleShape))
             Text(shortTime(m.num("created"),false),Modifier.padding(start=8.dp),style=MaterialTheme.typography.labelMedium,color=palette.onSurfaceVariant)
         }
@@ -494,7 +594,7 @@ private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Bo
         val status = when {
             m.str("display") == "question" -> when {
                 m.yes("answered") -> UiText.answered
-                !linked -> UiText.oldQuestion
+                !linked || !m.waiting() -> UiText.oldQuestion
                 active && !selecting -> UiText.replying
                 else -> UiText.tapReply
             }

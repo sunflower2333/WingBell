@@ -88,9 +88,19 @@ final class App: UIResponder, UIApplicationDelegate, AppleHost, PHPickerViewCont
             return try String(contentsOf:file,encoding:.utf8)
         } catch { return "" }
     }
-    func writeCache(id: String,data: String) -> Bool {
-        do { try Data(data.utf8).write(to:cache(id), options:[.atomic,.completeFileProtectionUnlessOpen]);return true }
-        catch { return false }
+    func historyPath(id: String) -> String? {
+        do {
+            var dir = try cache(id).deletingLastPathComponent().appendingPathComponent("History", isDirectory:true)
+            try FileManager.default.createDirectory(at:dir, withIntermediateDirectories:true,
+                attributes:[.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication])
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try dir.setResourceValues(values)
+            return dir.appendingPathComponent(id + ".sqlite").path
+        } catch { return nil }
+    }
+    func removeCache(id: String) {
+        try? FileManager.default.removeItem(at:cache(id))
     }
     func getSetting(key: String) -> String? { UserDefaults.standard.string(forKey:key) }
     func setSetting(key: String,value: String) { UserDefaults.standard.set(value,forKey:key) }

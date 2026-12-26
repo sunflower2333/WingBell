@@ -151,6 +151,13 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
         cancelFinish(tag)
         for (id in listOf(ENTRY, REPLY_ENTRY, FINISHED_ENTRY)) manager.cancel(tag, id)
     }
+    fun dismissMessages(device: String) {
+        val prefix = "$device/"
+        pendingFinishes.keys.filter { it.startsWith(prefix) }.forEach(::cancelFinish)
+        for (notice in manager.activeNotifications) {
+            if (notice.tag?.startsWith(prefix) == true) manager.cancel(notice.tag, notice.id)
+        }
+    }
     fun clear() {
         pendingFinishes.values.forEach { main.removeCallbacks(it) }
         pendingFinishes.clear()

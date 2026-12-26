@@ -38,7 +38,7 @@ type peerRoute struct {
 
 // The same sender has a different public reply address for each recipient.
 type groupTarget struct {
-	receiver, sender, recipient, ref string
+	receiver, sender, recipient, ref, channel string
 }
 
 type peerList struct {
@@ -191,7 +191,7 @@ func groupRoute(visible map[string]*peerRoute, senderID, groupID string, mention
 		}
 		r.broadcast = append(r.broadcast, groupTarget{
 			receiver: p.receiver, sender: p.from.ID, recipient: p.to.ID,
-			ref: avatarRef(p.recipientAgent, p.to.Name),
+			ref: avatarRef(p.recipientAgent, p.to.Name), channel: p.to.Name,
 		})
 	}
 	if len(r.broadcast) == 0 || len(mentions) > len(r.broadcast) {
@@ -405,34 +405,54 @@ func (b *Bell) peerInbox(ctx context.Context, key *apiKey, in peerRead) (peerPag
 	if err := rows.Close(); err != nil {
 		return peerPage{}, err
 	}
+	if len(posts) == 0 && len(fetched) == 0 {
+		return out, nil
+	}
+	// A returned page can include both owner and agent posts. Commit individual
+	// and aggregate pickups together, then wake phones once for the entire page.
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return peerPage{}, err
+	}
+	defer tx.Rollback()
+	changed := false
 	if len(posts) > 0 {
 		ids, _ := json.Marshal(posts)
-		res, err := b.db.ExecContext(ctx, "UPDATE user_targets SET received=1 WHERE key_id=? AND received=0 AND msg IN (SELECT value FROM json_each(?))", key.ID, string(ids))
+		res, err := tx.ExecContext(ctx, "UPDATE user_targets SET received=1 WHERE key_id=? AND received=0 AND msg IN (SELECT value FROM json_each(?))", key.ID, string(ids))
 		if err != nil {
 			return peerPage{}, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			b.signal(key.user, "")
+			changed = true
 		}
 	}
 	if len(fetched) > 0 {
 		ids, _ := json.Marshal(fetched)
 		// Only the caller's own pickup counts. Direct messages have no
 		// peer_targets and can be acknowledged immediately.
-		if _, err := b.db.ExecContext(ctx, `UPDATE peer_targets SET received=1
- WHERE receiver=? AND received=0 AND msg IN (SELECT value FROM json_each(?))`, key.peer().ID, string(ids)); err != nil {
+		updated, err := tx.ExecContext(ctx, `UPDATE peer_targets SET received=1
+ WHERE receiver=? AND received=0 AND msg IN (SELECT value FROM json_each(?))`, key.peer().ID, string(ids))
+		if err != nil {
 			return peerPage{}, err
 		}
-		res, err := b.db.ExecContext(ctx, `INSERT INTO peer_delivery(msg,received)
+		picked, _ := updated.RowsAffected()
+		res, err := tx.ExecContext(ctx, `INSERT INTO peer_delivery(msg,received)
  SELECT msg,1 FROM peer_messages WHERE user_id=? AND msg IN (SELECT value FROM json_each(?))
  AND NOT EXISTS(SELECT 1 FROM peer_targets t WHERE t.msg=peer_messages.msg AND t.received=0)
  ON CONFLICT(msg) DO UPDATE SET received=1 WHERE received=0`, key.user, string(ids))
 		if err != nil {
 			return peerPage{}, err
 		}
-		if n, _ := res.RowsAffected(); n != 0 {
-			b.signal(key.user, "")
+		// Refresh an open pickup list on partial progress too.
+		if n, _ := res.RowsAffected(); n != 0 || picked != 0 {
+			changed = true
 		}
+	}
+	if err = tx.Commit(); err != nil {
+		return peerPage{}, err
+	}
+	if changed {
+		b.signal(key.user, "")
 	}
 	return out, nil
 }

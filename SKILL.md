@@ -80,7 +80,7 @@ Use `display: live` only for an active, time-sensitive task the user started. Ke
 
 Use `display: alert` for a short banner. Use `display: question` for one clear decision. Questions open inline in the conversation, so use plain text. Optionally provide `choices` with one or two distinct short answers of up to 16 characters each. Notification choices submit the selected text immediately. Private previews hide the choices. The app still accepts a typed answer.
 
-Use a task's `task_id` on an alert or blocking question only when it should replace that active Live Update. Wait for the answer before replacing a blocking question. Active snapshots expire after 15 minutes by default. Other messages, including `done`, default to seven days. Read `reply` and any distinct `additional_replies` from `get_delivery_status` using the question ID. A read receipt is not approval. Do not poll in a tight loop.
+Use a task's `task_id` on an alert or blocking question only when it should replace that active Live Update. Wait for the answer before replacing a blocking question. Active snapshots expire after 15 minutes by default. Other messages, including `done`, use the server's configured lifetime (seven days by default). A full server may reject sends or evict the oldest messages, including their idempotency keys. Avoid replaying old sends blindly. Read `reply` and any distinct `additional_replies` from `get_delivery_status` using the question ID. A read receipt is not approval. Do not poll in a tight loop.
 
 Example tool arguments for separate calls
 
