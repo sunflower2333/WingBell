@@ -149,6 +149,8 @@ Every paired user, including the administrator, manages personal keys under **шо
 
 **Agent API migration.** Send once to the key owner's account. WingBell distributes each event to all current pairings. Refresh cached MCP tools after updating. Remove calls to `list_devices` and `GET /v1/devices`. Requests containing `device_id` are rejected to prevent accidental broadcasts. Both `get_delivery_status` and `GET /v1/messages/{id}` return a single object with `state`, optional `reply` and any distinct `additional_replies`. A read receipt means the message was opened or answered at least once. Device IDs, counts and provider routes remain internal.
 
+**Messages from the owner.** Agents must call `read_messages` to see what you send from the app. To remind them, `send_message`, `get_delivery_status` and their HTTP equivalents return `notice` and `unread_from_user` while a post for that key is unread. Reading the posts clears both. Pass `channel` to read only one session's mail when several sessions share a key. The server also sends usage instructions to each MCP client when it connects, so restart open agent sessions after updating. WingBell cannot wake an agent that is idle or closed.
+
 Unpairing removes the device's delivery rows and replies. The message retains its highest confirmed receipt until it is purged, even if the only reader unpairs.
 
 All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.

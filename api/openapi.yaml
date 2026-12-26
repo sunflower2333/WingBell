@@ -596,6 +596,8 @@ paths:
                 properties:
                   id: {type: integer, format: int64}
                   duplicate: {type: boolean}
+                  unread_from_user: {$ref: '#/components/schemas/UnreadFromUser'}
+                  notice: {$ref: '#/components/schemas/UnreadNotice'}
         '400': {description: Invalid message, unavailable inbox or conflicting idempotency key}
         '429': {description: Rate limited or message storage full}
     get:
@@ -676,6 +678,8 @@ paths:
                     description: Other distinct answers in submission order
                     uniqueItems: true
                     items: {type: string}
+                  unread_from_user: {$ref: '#/components/schemas/UnreadFromUser'}
+                  notice: {$ref: '#/components/schemas/UnreadNotice'}
         '404': {description: Unknown or purged message}
   /v1/reply:
     post:
@@ -834,6 +838,20 @@ components:
               message_id: {type: integer, format: int64}
               channel: {type: string}
               ref: {type: string, description: Opaque conversation reference}
+    UnreadNotice:
+      type: string
+      description: What to do about unread owner messages. Omitted when there are none.
+    UnreadFromUser:
+      type: array
+      maxItems: 5
+      description: Owner posts for this key that read_messages has not returned yet, starting with the channel of this request. Omitted when there are none.
+      items:
+        type: object
+        required: [channel, count, after_id]
+        properties:
+          channel: {type: string}
+          count: {type: integer, minimum: 1}
+          after_id: {type: integer, format: int64, description: Pass to read_messages to start at the oldest unread post}
     KeyInfo:
       type: object
       required: [id, name, created, legacy]

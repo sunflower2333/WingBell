@@ -342,6 +342,7 @@ type Message struct {
 type Receipt struct {
 	ID        int64 `json:"id"`
 	Duplicate bool  `json:"duplicate"`
+	OwnerMail
 }
 type Device struct {
 	ID        string `json:"id"`
@@ -352,6 +353,7 @@ type DeliveryStatus struct {
 	State             string   `json:"state"`
 	Reply             string   `json:"reply,omitempty"`
 	AdditionalReplies []string `json:"additional_replies,omitempty" jsonschema:"Other distinct answers in submission order."`
+	OwnerMail
 }
 
 func (b *Bell) devices(user string) ([]Device, error) {

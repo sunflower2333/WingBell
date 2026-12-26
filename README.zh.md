@@ -37,6 +37,8 @@
 
 > 将 `https://github.com/sunflower2333/WingBell/blob/main/SKILL.md` 安装到当前工作区。
 
+Skill 会要求 Agent 主动查看你在 App 中发送的消息。更新服务端后，请重新安装旧版 Skill，并重启已打开的 Agent 会话。空闲的 Agent 会在下次运行时看到消息。
+
 ## 配置 MCP
 
 配对后，在「设置 → MCP 密钥管理」创建密钥。选择以下任一方式接入。

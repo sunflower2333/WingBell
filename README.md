@@ -37,6 +37,8 @@ Send this prompt to your agent.
 
 > Install `https://github.com/sunflower2333/WingBell/blob/main/SKILL.md` in the current workspace.
 
+The skill tells agents to check for messages you send from the app. Replace older copies and restart open agent sessions after updating the server. An idle agent sees your message the next time it runs.
+
 ## Configure MCP
 
 After pairing, create a key in **Settings → MCP keys**. Choose either setup method below.
