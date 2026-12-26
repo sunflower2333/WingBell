@@ -14,6 +14,8 @@ fun interface MediaSelection {
 
 /** Use small Foundation-compatible values across the Swift boundary. */
 interface AppleHost {
+    fun systemLanguage(): String
+    fun requestNotifications()
     fun readAccount(): String?
     fun writeAccount(value: String): Boolean
     fun readCache(id: String): String?
@@ -30,6 +32,7 @@ interface AppleHost {
 
 private class AppleDevice(private val host: AppleHost) : Device {
     override val platform = "ios"
+    override fun onUiReady() = host.requestNotifications()
     override val glass = true
     override val version get() = host.appVersion()
     private var allowed by mutableStateOf(false)
@@ -58,13 +61,17 @@ private class AppleDevice(private val host: AppleHost) : Device {
 
 fun validInvite(text: String) = pairingInvite(text) != null
 
-class AppleInbox(host: AppleHost) {
+class AppleInbox(private val host: AppleHost) {
     private val device = AppleDevice(host)
     private val box = Mailbox(device)
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    init { scope.launch { box.restore() } }
+    init {
+        AppLanguage.restore(device, host.systemLanguage())
+        scope.launch { box.restore() }
+    }
     fun controller(): UIViewController = ComposeUIViewController { WingBell(box) }
     fun resume() {
+        AppLanguage.restore(device, host.systemLanguage())
         device.refreshPermission()
         box.resume()
         scope.launch {

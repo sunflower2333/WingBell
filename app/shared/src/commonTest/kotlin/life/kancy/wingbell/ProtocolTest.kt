@@ -89,7 +89,7 @@ class ProtocolTest {
     }
     @Test fun previewsAreCompactAndPreserveInlineImagePosition() {
         val source = "## 完成\n\n> **状态**\n- `build`\n![预览](cid:image)\n\n下一行"
-        assertEquals("完成\n状态\n• build\n[图片] 预览\n下一行", messagePreview(source))
+        assertEquals("完成\n状态\n• build\n[Image] 预览\n下一行", messagePreview(source))
     }
     @Test fun mediaIsHttpsOnlyAndLinksExcludeCredentials() {
         assertNotNull(webAddress("http://example.org/page"))

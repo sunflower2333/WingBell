@@ -75,13 +75,13 @@ class ReplyReceiver : BroadcastReceiver() {
         if (intent.getLongExtra("expires", 0L) <= System.currentTimeMillis() / 1000) return
         if (!device.matches(Regex("[a-f0-9]{16}")) || id.toLongOrNull() == null) return
         if (answer.toByteArray().size > 4096) {
-            context.confirm(tag, "回复太长", "请打开羽铃，在消息详情中缩短回复后重试")
+            context.confirm(tag, UiText.replyTooLong, UiText.shortenReply)
             return
         }
         val entry = JSONObject().put("tag", tag).put("text", answer)
             .put("expires", intent.getLongExtra("expires", 0L))
         context.replies().edit().putString("$device/$id", entry.toString()).apply()
-        context.confirm(tag, "回复待发送", "打开羽铃可继续同步")
+        context.confirm(tag, UiText.replyQueued, UiText.resumeSync)
         wake?.invoke()
     }
 }
@@ -93,24 +93,29 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
     private var draining = false
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.SupervisorJob())
     init {
+        refreshChannels()
+        ReplyReceiver.wake = { drain() }
+    }
+
+    fun refreshChannels() {
         if (Build.VERSION.SDK_INT >= 26) {
             for (level in listOf("normal", "high", "urgent")) {
                 val importance = if (level == "normal") NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_HIGH
                 val label = when (level) {
-                    "urgent" -> "紧急消息"
-                    "high" -> "重要消息"
-                    else -> "普通消息"
+                    "urgent" -> UiText.urgentMessages
+                    "high" -> UiText.importantMessages
+                    else -> UiText.normalMessages
                 }
                 manager.createNotificationChannel(NotificationChannel("wingbell_$level", label, importance))
             }
-            manager.createNotificationChannel(NotificationChannel(TASKS, "任务进度", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            manager.createNotificationChannel(NotificationChannel(TASKS, UiText.taskProgress, NotificationManager.IMPORTANCE_DEFAULT).apply {
                 setSound(null, null)
                 enableVibration(false)
             })
-            manager.createNotificationChannel(NotificationChannel(ALERTS, "提醒与快捷回复", NotificationManager.IMPORTANCE_HIGH))
+            manager.createNotificationChannel(NotificationChannel(ALERTS, UiText.alerts, NotificationManager.IMPORTANCE_HIGH))
         }
-        ReplyReceiver.wake = { drain() }
     }
+
     fun drain() {
         val snapshot = mailbox.current
         val account = snapshot.account ?: return
@@ -126,12 +131,12 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
                     try {
                         mailbox.reply(row["id"] as Long, row["text"] as String)
                         if (prefs.getString(key, null) == entry) prefs.edit().remove(key).apply()
-                        context.confirm(JSONObject(entry).getString("tag"), "已发送回复", "Agent 可在原消息中查看")
+                        context.confirm(JSONObject(entry).getString("tag"), UiText.replySent, UiText.agentCanRead)
                     } catch (e: ApiError) {
                         // The question can no longer be answered; retrying would loop forever.
                         if (e.status !in listOf(400, 404, 409, 410)) break
                         if (prefs.getString(key, null) == entry) prefs.edit().remove(key).apply()
-                        context.confirm(JSONObject(entry).getString("tag"), "回复未发送", "问题已失效或已回复，请查看收件箱")
+                        context.confirm(JSONObject(entry).getString("tag"), UiText.replyFailed, UiText.checkInbox)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -195,9 +200,9 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
             return
         }
         val ending = context.builder(TASKS)
-            .setContentTitle("羽铃 · 任务已结束")
+            .setContentTitle(UiText.taskEndedTitle)
             .setContentText(text)
-            .setShortCriticalText("任务已结束")
+            .setShortCriticalText(UiText.taskEnded)
             .setOngoing(true).setOnlyAlertOnce(true)
             // A simultaneous timeout and cancel can expire another task on ColorOS.
             // Use the OS timeout only as a fallback if the process stops.
@@ -253,7 +258,7 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
         if (alert && Build.VERSION.SDK_INT < 26) notice.setPriority(Notification.PRIORITY_HIGH)
         if (taskAlert) {
             notice.addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
-            notice.setShortCriticalText("进行中")
+            notice.setShortCriticalText(UiText.running)
         } else if (running) {
             val percent = (data["progress"] as Number).toInt().coerceIn(0, 100)
             if (Build.VERSION.SDK_INT >= 36) {
@@ -281,9 +286,9 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
             if (active && Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications()) {
                 val task = context.builder(TASKS)
                     .setContentTitle(data["title"] as String)
-                    .setContentText("任务等待确认，请在通知栏展开问题并回复")
+                    .setContentText(UiText.expandQuestion)
                     .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(ttl)
-                    .setShortCriticalText("待确认").setContentIntent(tap)
+                    .setShortCriticalText(UiText.awaiting).setContentIntent(tap)
                     .addExtras(Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
                 manager.notify(tag, ENTRY, task.build())
             } else {
@@ -291,7 +296,7 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
             }
             if (Build.VERSION.SDK_INT >= 24) {
                 @Suppress("DEPRECATION")
-                val thread = Notification.MessagingStyle("我")
+                val thread = Notification.MessagingStyle(UiText.me)
                     .addMessage(text, System.currentTimeMillis(), data["title"] as String)
                 notice.setStyle(thread)
             }
@@ -303,9 +308,9 @@ internal class LiveNotifications(private val context: Context, val mailbox: Mail
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val pending = PendingIntent.getBroadcast(context, 0, intent, flags)
-            val input = RemoteInput.Builder(INPUT).setLabel("输入回复").setAllowFreeFormInput(true).build()
+            val input = RemoteInput.Builder(INPUT).setLabel(UiText.typeReply).setAllowFreeFormInput(true).build()
             val reply = Notification.Action.Builder(Icon.createWithResource(context, R.drawable.ic_wingbell),
-                "回复", pending).addRemoteInput(input)
+                UiText.reply, pending).addRemoteInput(input)
             if (Build.VERSION.SDK_INT >= 28) reply.setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
             if (Build.VERSION.SDK_INT >= 31) reply.setAuthenticationRequired(true)
             notice.addAction(reply.build())

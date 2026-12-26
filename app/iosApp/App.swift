@@ -30,13 +30,21 @@ final class App: UIResponder, UIApplicationDelegate, AppleHost, PHPickerViewCont
            let settings = FirebaseOptions(contentsOfFile: config) {
             FirebaseApp.configure(options: settings)
             Messaging.messaging().delegate = self
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert,.sound,.badge]) { granted, _ in
-                if granted { DispatchQueue.main.async { application.registerForRemoteNotifications() } }
-            }
         }
         #endif
         return true
     }
+    func systemLanguage() -> String { Locale.preferredLanguages.first ?? "en" }
+
+    func requestNotifications() {
+        #if canImport(FirebaseMessaging)
+        guard FirebaseApp.app() != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            if granted { DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() } }
+        }
+        #endif
+    }
+
     func applicationDidBecomeActive(_ application: UIApplication) { inbox.resume() }
     func applicationDidEnterBackground(_ application: UIApplication) { inbox.pause() }
     func appVersion() -> String {
@@ -193,7 +201,7 @@ final class Scanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
         hint.textColor = .white
         hint.textAlignment = .center
         hint.numberOfLines=0
-        settings.setTitle("打开设置",for:.normal)
+        settings.setTitle(UiText.shared.openSettings,for:.normal)
         settings.tintColor = .white
         settings.isHidden=true
         settings.addAction(UIAction { _ in
@@ -212,7 +220,7 @@ final class Scanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
         AVCaptureDevice.requestAccess(for:.video) { granted in
             DispatchQueue.main.async {
                 if !granted {
-                    self.hint.text="允许使用相机即可扫码，也可以从相册选取"
+                    self.hint.text=UiText.shared.cameraHint
                     self.settings.isHidden=false
                 } else if !self.complete { self.start() }
             }
@@ -243,6 +251,6 @@ final class Scanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     func metadataOutput(_ output:AVCaptureMetadataOutput,didOutput values:[AVMetadataObject],from connection:AVCaptureConnection) {
         let codes=values.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
         if let code=codes.first(where:{ AppleKt.validInvite(text:$0) }) { returnCode(code) }
-        else if !codes.isEmpty { hint.text="未识别到有效的羽铃配对码" }
+        else if !codes.isEmpty { hint.text=UiText.shared.badInvite }
     }
 }

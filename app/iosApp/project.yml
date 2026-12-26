@@ -1,5 +1,6 @@
 name: WingBell
 options:
+  developmentLanguage: en
   deploymentTarget:
     iOS: "16.0"
 targets:
@@ -9,6 +10,7 @@ targets:
     sources:
       - App.swift
       - Assets.xcassets
+      - Resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: life.kancy.wingbell
@@ -21,15 +23,15 @@ targets:
     info:
       path: build/Info.plist
       properties:
-        CFBundleDisplayName: 羽铃
-        CFBundleDevelopmentRegion: zh-Hans
-        CFBundleLocalizations: [zh-Hans]
+        CFBundleDisplayName: WingBell
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, zh-Hans, zh-Hant]
         UIBackgroundModes: [remote-notification]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         WingBellRevision: "$(WINGBELL_REVISION)"
-        NSCameraUsageDescription: 扫描羽铃配对二维码
-        NSPhotoLibraryUsageDescription: 从相册读取配对码或群头像
+        NSCameraUsageDescription: Scan a WingBell pairing QR code.
+        NSPhotoLibraryUsageDescription: Choose a pairing code or group picture from your photos.
         CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

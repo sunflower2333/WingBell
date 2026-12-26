@@ -33,13 +33,13 @@ fun Body(message: Row) {
     val body = message.str("body")
     val encoded = message.str("image_base64")
     // A message carries one attachment; later references stay textual so it is decoded once.
-    val source = remember(body, encoded) {
+    val source = remember(body, encoded, AppLanguage.current) {
         val marker = embeddedImage.find(body)
         if (marker == null) {
-            if (encoded.isEmpty()) body else "$body\n\n![图片](cid:image)"
+            if (encoded.isEmpty()) body else "$body\n\n!${UiText.imageLabel}(cid:image)"
         } else {
             body.substring(0, marker.range.last + 1) +
-                body.substring(marker.range.last + 1).replace(embeddedImage, "[图片]")
+                body.substring(marker.range.last + 1).replace(embeddedImage, UiText.imageLabel)
         }
     }
     val tree = remember(source) { MarkdownParser(GFMFlavourDescriptor()).buildMarkdownTreeFromString(source) }
@@ -225,7 +225,7 @@ private fun Inline(nodes: List<ASTNode>, style: TextStyle) {
             else {
                 val (alt, url) = piece as Pair<*, *>
                 if (url == "cid:image") {
-                    if (md.attachment.isEmpty()) Text("[图片]") else Attachment(md.attachment, alt as String, false)
+                    if (md.attachment.isEmpty()) Text(UiText.imageLabel) else Attachment(md.attachment, alt as String, false)
                 } else RemoteImage(alt as String, url as String)
             }
         }

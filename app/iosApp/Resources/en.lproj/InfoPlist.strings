@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "WingBell";
+"NSCameraUsageDescription" = "Scan a WingBell pairing QR code.";
+"NSPhotoLibraryUsageDescription" = "Choose a pairing code or group picture from your photos.";

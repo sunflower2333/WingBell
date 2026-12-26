@@ -67,9 +67,9 @@ fun ScannerOverlay(
     }
     if (camera != CameraState.Ready) Column(Modifier.align(Alignment.Center).width(side - 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Glyph.NoPhotography, null, Modifier.size(32.dp), tint = Color.White.copy(alpha = .7f))
-        Text(if (camera == CameraState.Denied) "允许使用相机即可扫码，也可以从相册选取" else "相机不可用，请从相册选取",
+        Text(if (camera == CameraState.Denied) UiText.cameraHint else UiText.cameraUnavailable,
             Modifier.padding(top = 12.dp), color = Color.White, textAlign = TextAlign.Center)
-        if (camera == CameraState.Denied) TextButton(settings) { Text("打开设置", color = Color.White) }
+        if (camera == CameraState.Denied) TextButton(settings) { Text(UiText.openSettings, color = Color.White) }
     }
     if (message != null) Text(
         message,
@@ -79,11 +79,11 @@ fun ScannerOverlay(
     )
     Box(Modifier.fillMaxSize().safeDrawingPadding().padding(start = 16.dp, top = 12.dp, end = 24.dp, bottom = 28.dp)) {
         FilledIconButton(close, colors = IconButtonDefaults.filledIconButtonColors(Color.Black.copy(alpha = .45f), Color.White)) {
-            Icon(Icons.Default.Close, "关闭")
+            Icon(Icons.Default.Close, UiText.close)
         }
         FilledTonalIconButton(pick, Modifier.align(Alignment.BottomEnd).size(60.dp), enabled = !reading) {
             if (reading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
-            else Icon(Glyph.PhotoLibraryOutlined, "从相册选取", Modifier.size(28.dp))
+            else Icon(Glyph.PhotoLibraryOutlined, UiText.choosePhoto, Modifier.size(28.dp))
         }
     }
 }

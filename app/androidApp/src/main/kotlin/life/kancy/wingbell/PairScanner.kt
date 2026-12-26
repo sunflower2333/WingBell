@@ -45,16 +45,16 @@ class PairScanner : ComponentActivity() {
             try {
                 // Read the entire picture, even when the camera has no permission.
                 val codes = withContext(Dispatchers.IO) { readCodes(uri) }
-                if (codes.isEmpty()) show("图片中未找到二维码，请重新选择") else accept(codes)
+                if (codes.isEmpty()) show(UiText.noQr) else accept(codes)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                show("无法读取图片，请重新选择")
+                show(UiText.imageError)
             } finally { reading = false }
         }
     }
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
         preview = BarcodeView(this).apply {
@@ -85,7 +85,7 @@ class PairScanner : ComponentActivity() {
                 }
             }
         }
-        if (state == null && !hasCameraPermission()) permission.launch(Manifest.permission.CAMERA)
+        if (savedInstanceState == null && !hasCameraPermission()) permission.launch(Manifest.permission.CAMERA)
         else if (!hasCameraPermission()) camera = CameraState.Denied
     }
 
@@ -100,12 +100,12 @@ class PairScanner : ComponentActivity() {
         if (isFinishing) return
         val valid = codes.filter { pairingInvite(it) != null }.distinct()
         when (valid.size) {
-            0 -> show("未识别到有效的羽铃配对码")
+            0 -> show(UiText.badInvite)
             1 -> {
                 setResult(RESULT_OK, Intent().putExtra(CODE, valid.single()))
                 finish()
             }
-            else -> show("发现多个配对码，请只保留一个")
+            else -> show(UiText.multipleInvites)
         }
     }
 

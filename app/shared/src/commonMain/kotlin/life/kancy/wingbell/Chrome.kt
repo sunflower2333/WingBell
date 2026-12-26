@@ -1,10 +1,13 @@
 package life.kancy.wingbell
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,6 +15,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -55,11 +59,11 @@ internal fun BoxScope.Dock(
     hasUpdate: Boolean
 ) {
     val tabs = listOf(
-        GlassNavigationItem(Glyph.ForumOutlined, "会话"),
-        GlassNavigationItem(Glyph.ReplyRounded, "待回复", badge = if (count > 0) {{
+        GlassNavigationItem(Glyph.ForumOutlined, UiText.chats),
+        GlassNavigationItem(Glyph.ReplyRounded, UiText.pending, badge = if (count > 0) {{
             Badge(containerColor = palette.primary, contentColor = palette.onPrimary) { Text(count.toString()) }
         }} else null),
-        GlassNavigationItem(Glyph.TuneRounded, "设置", badge = if (hasUpdate) {{ Badge() }} else null)
+        GlassNavigationItem(Glyph.TuneRounded, UiText.settings, badge = if (hasUpdate) {{ Badge() }} else null)
     )
     GlassNavigationBar(
         tabs, page, select, backdrop,
@@ -73,10 +77,35 @@ internal fun BoxScope.Dock(
         indicatorPressedColor = palette.primary.copy(alpha = .28f),
         trailingAction = {
             GlassIconButton(search, backdrop = backdrop, size = 58.dp) {
-                Icon(Icons.Default.Search, "搜索会话或消息", Modifier.size(27.dp), tint = palette.onSurface)
+                Icon(Icons.Default.Search, UiText.searchAll, Modifier.size(27.dp), tint = palette.onSurface)
             }
         }
     )
+}
+
+// Fade through the pane background, so old and new text never compete.
+// Sizes follow the IME directly rather than running a second resize animation.
+internal fun AnimatedContentTransitionScope<*>.searchMotion(
+    opening: Boolean, distance: Int, horizontal: Boolean
+): ContentTransform {
+    val offset = if (opening) distance else -distance
+    val enter = tween<IntOffset>(230, easing = FastOutSlowInEasing)
+    val leave = tween<IntOffset>(125)
+    val arrive = if (horizontal) slideInHorizontally(enter) { offset } else slideInVertically(enter) { offset }
+    val depart = if (horizontal) slideOutHorizontally(leave) { -offset / 2 } else slideOutVertically(leave) { -offset / 2 }
+    return ((fadeIn(tween(155, delayMillis = 65)) + arrive) togetherWith
+        (fadeOut(tween(105)) + depart)).using(null)
+}
+
+@Composable
+internal fun SearchPane(searching: Boolean, content: @Composable (Boolean) -> Unit) {
+    val distance = with(LocalDensity.current) { 20.dp.roundToPx() }
+    AnimatedContent(
+        targetState = searching,
+        modifier = Modifier.fillMaxSize().clipToBounds().background(pageColor),
+        transitionSpec = { searchMotion(targetState, distance, horizontal = false) },
+        label = "Inbox search"
+    ) { showingResults -> content(showingResults) }
 }
 
 private val headerMask = Brush.verticalGradient(
@@ -94,6 +123,7 @@ internal fun GlassPage(
     field: (@Composable () -> Unit)? = null,
     background: Brush = SolidColor(pageColor),
     source: LayerBackdrop = rememberLayerBackdrop(),
+    selecting: Boolean = false,
     inline: Boolean = false,
     content: @Composable BoxScope.(Dp) -> Unit
 ) {
@@ -115,28 +145,37 @@ internal fun GlassPage(
                 Modifier.textureBlur(glass, RectangleShape, blurRadius = 26f, noiseCoefficient = 0f)
                     .background(surface.copy(alpha = if (darkSurface) .22f else .13f)))
             .background(tint))
-        if (field == null) Bar(title, back, actions, backdrop = glass, search = search, inline = inline)
-        else CompositionLocalProvider(LocalHeaderBackdrop provides glass) {
-            Box(Modifier.statusBarsPadding().height(60.dp), contentAlignment = Alignment.Center) { field() }
+        val distance = with(LocalDensity.current) { 28.dp.roundToPx() }
+        AnimatedContent(
+            targetState = field,
+            contentKey = { it != null },
+            modifier = Modifier.fillMaxWidth().clipToBounds(),
+            transitionSpec = { searchMotion(targetState != null, distance, horizontal = true) },
+            label = "Search toolbar"
+        ) { input ->
+            if (input == null) {
+                Bar(title, back, actions, backdrop = glass, search = search, selecting = selecting, inline = inline)
+            } else CompositionLocalProvider(LocalHeaderBackdrop provides glass) {
+                Box(Modifier.statusBarsPadding().height(60.dp), contentAlignment = Alignment.Center) { input() }
+            }
         }
-        if (field != null || selecting(title)) LocalUndo.current?.let {
+        if (field != null || selecting) LocalUndo.current?.let {
             Box(Modifier.align(Alignment.TopCenter).padding(start = 16.dp, end = 16.dp, top = top + 8.dp)) { it() }
         }
     }
 }
 
 private fun menuIcon(label: String): ImageVector = when (label) {
-    "全选" -> Glyph.SelectAllRounded
-    "取消全选" -> Glyph.DeselectRounded
-    "标为已读", "全部已读" -> Glyph.DoneAllRounded
-    "创建群聊" -> Glyph.GroupAddOutlined
-    "管理群聊" -> Glyph.GroupsRounded
-    "删除" -> Glyph.DeleteOutlineRounded
-    "引用" -> Glyph.FormatQuoteRounded
+    UiText.selectAll -> Glyph.SelectAllRounded
+    UiText.deselectAll -> Glyph.DeselectRounded
+    UiText.markRead, UiText.markAllRead -> Glyph.DoneAllRounded
+    UiText.createGroup -> Glyph.GroupAddOutlined
+    UiText.manageGroup -> Glyph.GroupsRounded
+    UiText.delete -> Glyph.DeleteOutlineRounded
+    UiText.quote -> Glyph.FormatQuoteRounded
     else -> Icons.Default.Search
 }
 
-private fun selecting(title: String) = title.startsWith("已选")
 
 @Composable
 internal fun Bar(
@@ -145,17 +184,17 @@ internal fun Bar(
     actions: List<Pair<String, () -> Unit>> = emptyList(),
     backdrop: Backdrop? = null,
     search: (() -> Unit)? = null,
+    selecting: Boolean = false,
     inline: Boolean = false
 ) {
     var expanded by remember(title) { mutableStateOf(false) }
-    val selecting = selecting(title)
     val undo = LocalUndo.current.takeUnless { selecting }
     Row(Modifier.fillMaxWidth().statusBarsPadding().height(60.dp).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             if (back != null) GlassIconButton(back, backdrop = backdrop, size = 42.dp) {
-                Icon(if (selecting) Icons.Default.Close else Icons.Default.ArrowBack,
-                    if (selecting) "退出选择" else "返回", tint = palette.onSurface)
+                Icon(if (selecting) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                    if (selecting) UiText.exitSelection else UiText.back, tint = palette.onSurface)
             }
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -171,16 +210,16 @@ internal fun Bar(
         } else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             when {
                 search != null -> GlassIconButton(search, backdrop = backdrop, size = 42.dp) {
-                    Icon(Icons.Default.Search, "搜索消息", tint = palette.onSurface)
+                    Icon(Icons.Default.Search, UiText.searchMessages, tint = palette.onSurface)
                 }
                 actions.isNotEmpty() -> {
                     GlassIconButton({ expanded = true }, backdrop = backdrop, size = 42.dp) {
-                        Icon(Icons.Default.MoreVert, "更多", tint = palette.onSurface)
+                        Icon(Icons.Default.MoreVert, UiText.more, tint = palette.onSurface)
                     }
                     DropdownMenu(expanded, { expanded = false }, modifier = Modifier.widthIn(min = 176.dp),
                         offset = DpOffset(0.dp, 6.dp), shape = RoundedCornerShape(20.dp)) {
                         actions.forEach { (label, action) ->
-                            val destructive = label == "删除"
+                            val destructive = label == UiText.delete
                             if (destructive) HorizontalDivider(Modifier.padding(horizontal = 14.dp))
                             val color = if (destructive) palette.error else palette.onSurface
                             DropdownMenuItem(text = { Text(label, color = color) },
@@ -198,7 +237,7 @@ internal fun Bar(
 @Composable
 internal fun PageBar(title: String, back: (() -> Unit)?, action: (@Composable () -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (back != null) IconButton(back, Modifier.padding(end = 4.dp)) { Icon(Icons.Default.ArrowBack, "返回") }
+        if (back != null) IconButton(back, Modifier.padding(end = 4.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, UiText.back) }
         Text(title, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleLarge,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         action?.invoke()
@@ -236,12 +275,13 @@ internal fun SearchBox(
     LaunchedEffect(Unit) { focus.requestFocus() }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         GlassIconButton(close, backdrop = backdrop, size = 42.dp) {
-            Icon(Icons.Default.ArrowBack, "关闭搜索", tint = palette.onSurface)
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, UiText.closeSearch, tint = palette.onSurface)
         }
         Spacer(Modifier.width(10.dp))
         Row(
             Modifier.weight(1f).height(48.dp).glassPanel(
-                backdrop, GlassShape(24.dp), material = GlassNavigationBarDefaults.material(), stroke = GlassNavigationBarDefaults.stroke(),
+                backdrop, GlassShape(24.dp), shading = false,
+                material = GlassNavigationBarDefaults.material(), stroke = GlassNavigationBarDefaults.stroke(),
                 fallback = Modifier.clip(CircleShape).background(palette.surfaceContainerHigh)
             ).padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -252,18 +292,18 @@ internal fun SearchBox(
                 cursorBrush = SolidColor(palette.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 decorationBox = { field ->
-                    if (text.isEmpty()) Text(if (date == null) hint else "关键词", color = palette.onSurfaceVariant,
+                    if (text.isEmpty()) Text(if (date == null) hint else UiText.keyword, color = palette.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
             )
             if (date == null) IconButton({ pickDate?.invoke() }, enabled = pickDate != null) {
-                Icon(Glyph.CalendarMonthRounded, "按日期查找")
+                Icon(Glyph.CalendarMonthRounded, UiText.findByDate)
             } else {
                 Text(date, Modifier.clip(CircleShape).background(palette.primary.copy(alpha = .10f))
                     .clickable(enabled = pickDate != null) { pickDate?.invoke() }.padding(horizontal = 10.dp, vertical = 7.dp),
                     color = palette.primary, style = MaterialTheme.typography.labelLarge)
-                IconButton(clearDate) { Icon(Icons.Default.Close, "清除日期", Modifier.size(20.dp)) }
+                IconButton(clearDate) { Icon(Icons.Default.Close, UiText.clearDate, Modifier.size(20.dp)) }
             }
         }
     }

@@ -103,23 +103,23 @@ class InboxService : Service() {
         val intent = Intent(this, InboxActionReceiver::class.java).setAction(EXIT)
         val pending = PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
         val icon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel)
-        return Notification.Action.Builder(icon, "exit", pending).build()
+        return Notification.Action.Builder(icon, UiText.exit, pending).build()
     }
 
-    fun refreshNotice() {
+    fun refreshNotice(force: Boolean = false) {
         val current = InboxRuntime.status ?: InboxStatus()
         val offline = connectivity.activeNetwork == null
         val status = if (offline) current.copy(connection = "disconnected") else current
         val manager = getSystemService(NotificationManager::class.java)
         val allowed = Build.VERSION.SDK_INT < 24 || manager.areNotificationsEnabled()
-        if (displayed == status && !(awaitingPermission && allowed)) return
+        if (!force && displayed == status && !(awaitingPermission && allowed)) return
         val label = when (status.connection) {
-            "connected" -> "已连接"
-            "reconnecting" -> "正在重连"
-            else -> "未连接"
+            "connected" -> UiText.connected
+            "reconnecting" -> UiText.reconnecting
+            else -> UiText.disconnected
         }
-        val notice = noticeBuilder().setContentTitle("羽铃 · $label")
-            .setContentText("已读 ${status.read} · 未读 ${status.unread} · 待回复 ${status.pending}")
+        val notice = noticeBuilder().setContentTitle(UiText.appTitle(label))
+            .setContentText(UiText.messageCounts(status.read, status.unread, status.pending))
             .addAction(exitAction())
             .build()
         // Pairing may start the service before the notification permission prompt.
@@ -147,17 +147,26 @@ class InboxService : Service() {
             .setCategory(Notification.CATEGORY_SERVICE).setContentIntent(open)
     }
 
-    override fun onCreate() {
-        super.onCreate()
+    private fun registerChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(DELIVERY_CHANNEL, "后台收信", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(DELIVERY_CHANNEL, UiText.background, NotificationManager.IMPORTANCE_LOW).apply {
                     setShowBadge(false)
                     setSound(null, null)
                     enableVibration(false)
                 }
             )
         }
+    }
+
+    fun languageChanged() {
+        registerChannel()
+        refreshNotice(force = true)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        registerChannel()
         refreshNotice()
         InboxRuntime.service = this
         // START_STICKY may restart the process without any activity.

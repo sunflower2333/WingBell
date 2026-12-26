@@ -2,13 +2,18 @@
 package life.kancy.wingbell
 
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.jetbrains.skia.EncodedImageFormat
+import java.awt.event.KeyEvent as AwtKeyEvent
 import java.io.File
 import kotlin.test.*
 
@@ -96,7 +101,8 @@ class ScreensTest {
         "GET /v1/admin/update" to """{"state":"available","current":"v0.1.4","latest":"v0.1.5","arch":"amd64"}"""
     )
 
-    private inner class Ui(paired: Boolean = true, dark: Boolean = false, val width: Int = 400, val height: Int = 860, route: String? = null) {
+    private inner class Ui(paired: Boolean = true, dark: Boolean? = null, val width: Int = 400, val height: Int = 860,
+                           route: String? = null, initialMail: Mail = mail) {
         val gateway = ScriptedGateway(answers)
         // Compose is not thread-safe, so everything runs between frames on the test thread, as on a device.
         private val work = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
@@ -104,35 +110,54 @@ class ScreensTest {
             override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { work.add(block) }
         }
         private fun runPending() { while (true) (work.poll() ?: return).run() }
-        val inbox = Mailbox(MemoryDevice(account.takeIf { paired }, mail), gateway, dispatcher)
+        val inbox = Mailbox(MemoryDevice(account.takeIf { paired }, initialMail), gateway, dispatcher)
         private var clock = 0L
         val scene = ImageComposeScene(width * 2, height * 2, Density(2f), dispatcher).also {
             runBlocking { inbox.restore() }
             it.setContent {
-                if (route == null) WingBell(inbox, if (dark) darkColorScheme() else null)
-                else androidx.compose.material3.Surface { SettingsPage(route, inbox, inbox.current, {}, {}, {}) }
+                if (route == null) WingBell(inbox, when (dark) {
+                    true -> darkColorScheme()
+                    false -> lightColorScheme()
+                    null -> null
+                })
+                else if (route == "settings") androidx.compose.material3.Surface {
+                    SettingsList(inbox, inbox.current, {}, {})
+                } else androidx.compose.material3.Surface { SettingsPage(route, inbox, inbox.current, {}, {}, {}) }
             }
         }
-        fun settle(frames: Int = 20): org.jetbrains.skia.Image {
+        private fun settle(frames: Int = 20): org.jetbrains.skia.Image {
             var image = scene.render(clock)
-            repeat(frames) { java.lang.Thread.sleep(4); runPending(); clock += 48_000_000; image = scene.render(clock) }
+            repeat(frames) {
+                image.close()
+                java.lang.Thread.sleep(4)
+                runPending()
+                clock += 48_000_000
+                image = scene.render(clock)
+            }
             return image
         }
-        fun shot(name: String) {
-            val image = settle()
-            System.getenv("WINGBELL_SCREENSHOTS")?.let {
-                File(it).mkdirs()
-                File(it, "$name.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+        fun shot(name: String, frames: Int = 20, sample: ((org.jetbrains.skia.Bitmap) -> Unit)? = null) {
+            settle(frames).use { image ->
+                System.getenv("WINGBELL_SCREENSHOTS")?.let { directory ->
+                    File(directory).mkdirs()
+                    image.encodeToData(EncodedImageFormat.PNG)!!.use { File(directory, "$name.png").writeBytes(it.bytes) }
+                }
+                if (sample != null) org.jetbrains.skia.Bitmap.makeFromImage(image).use(sample)
             }
         }
-        fun tap(x: Int, y: Int, hold: Int = 1) {
+        fun pixels(name: String, frames: Int, xs: IntProgression, ys: IntProgression): List<Int> = buildList {
+            shot(name, frames) { bitmap ->
+                for (y in ys) for (x in xs) add(bitmap.getColor(x, y))
+            }
+        }
+        fun tap(x: Int, y: Int, hold: Int = 1, after: Int = 20) {
             val at = Offset(x * 2f, y * 2f)
             scene.sendPointerEvent(PointerEventType.Press, at, timeMillis = clock / 1_000_000)
-            settle(hold)
+            settle(hold).close()
             // The long press timeout runs in real time.
-            if (hold > 1) { java.lang.Thread.sleep(600); settle() }
+            if (hold > 1) { java.lang.Thread.sleep(600); settle().close() }
             scene.sendPointerEvent(PointerEventType.Release, at, timeMillis = clock / 1_000_000)
-            settle()
+            settle(after).close()
         }
         fun close() { inbox.stop(); scene.close() }
     }
@@ -144,7 +169,79 @@ class ScreensTest {
         ui.close()
     }
     @Test fun dark() { Ui(dark = true).run { shot("list-dark"); tap(200, 100); shot("thread-dark"); close() } }
-    @Test fun pairing() { Ui(paired = false).run { shot("pair"); tap(255, 527); shot("pair-form"); close() } }
+    @Test fun pairing() {
+        Ui(paired = false).run {
+            try {
+                shot("pair")
+                assertNull(inbox.device.preference("language"))
+                tap(268, 28)
+                shot("languages")
+                tap(188, 505)
+                assertEquals("zh-Hant", inbox.device.preference("language"))
+                assertEquals("配對裝置", UiText.pair)
+                shot("pair-hant")
+                tap(268, 28)
+                tap(188, 445)
+                assertEquals("zh-Hans", inbox.device.preference("language"))
+                assertEquals("配对设备", UiText.pair)
+                shot("pair-hans")
+            } finally {
+                close()
+                AppLanguage.restore(MemoryDevice(null, Mail()), "en")
+            }
+        }
+    }
+    @Test fun settingsCanRestoreSystemLanguage() {
+        Ui(paired = false, route = "settings").run {
+            try {
+                AppLanguage.restore(inbox.device, "zh-TW")
+                shot("settings-hant")
+                tap(180, 270)
+                shot("settings-picker")
+                tap(180, 389)
+                assertEquals("en", inbox.device.preference("language"))
+                assertEquals("Settings", UiText.settings)
+                shot("settings-en")
+                tap(180, 270)
+                tap(180, 330)
+                assertNull(AppLanguage.selection)
+                assertEquals("設定", UiText.settings)
+                shot("settings-system")
+            } finally {
+                close()
+                AppLanguage.restore(MemoryDevice(null, Mail()), "en")
+            }
+        }
+    }
+
+    @Test fun languageSurvivesRestartAndDoesNotTranslateMessageContent() {
+        val device = MemoryDevice(account, mail)
+        try {
+            AppLanguage.restore(device, "zh-CN")
+            assertEquals("已连接", UiText.connected)
+            AppLanguage.choose(device, AppLanguage.Traditional)
+            AppLanguage.restore(device, "en-US")
+            assertEquals("已連線", UiText.connected)
+            assertEquals("預設對話", mail.threads().single { it.latest?.str("channel") == "general" }.name)
+            val general = mail.items.single { it.str("channel") == "general" }
+            assertTrue(general.matches(" 預設對話 ", null))
+            assertTrue(general.matches("GENERAL", null))
+            assertFalse(general.matches("預設對話", dayOf(general.num("created") - 172800)))
+            assertEquals("[圖片] 预览", messagePreview("![预览](cid:image)"))
+            assertEquals("已讀 1 · 未讀 2 · 待回覆 3", UiText.messageCounts(1, 2, 3))
+            assertEquals("构建助手", mail.items.first().channel())
+            AppLanguage.choose(device, null)
+            assertEquals("Connected", UiText.connected)
+            AppLanguage.restore(device, "zh-SG")
+            assertEquals("已连接", UiText.connected)
+            device.setPreference("language", "unknown")
+            AppLanguage.restore(device, "fr-CA")
+            assertEquals("Connected", UiText.connected)
+        } finally {
+            AppLanguage.restore(MemoryDevice(null, Mail()), "en")
+        }
+    }
+
     @Test fun thread() { Ui().run { tap(200, 100); shot("thread"); close() } }
     @Test fun wide() { Ui(width = 1100, height = 760).run { shot("wide"); tap(150, 100); shot("wide-thread"); close() } }
     @Test fun questionReply() {
@@ -172,7 +269,104 @@ class ScreensTest {
     }
     @Test fun groupThread() { Ui().run { tap(200, 265); shot("group"); tap(364, 30); shot("group-menu"); tap(300, 80); shot("group-edit"); close() } }
     @Test fun selectMessage() { Ui().run { tap(200, 100); tap(200, 450, hold = 2); shot("message-selected"); close() } }
-    @Test fun search() { Ui().run { tap(357, 818); shot("search"); close() } }
+    // Compare only the center of the toolbar, outside the button ripple and blinking caret.
+    private fun Ui.toolbar(name: String, frames: Int = 20, left: Boolean = false): List<Int> {
+        val center = when {
+            left -> (width * .35f).toInt()
+            width > height -> (width * 1.35f).toInt()
+            else -> width
+        }
+        return pixels(name, frames, center - 100 until center + 100 step 4, 20 until 100 step 4)
+    }
+
+    @Test fun search() {
+        for (pending in listOf(false, true)) {
+            val ui = Ui(dark = pending)
+            try {
+                if (pending) ui.tap(165, 818)
+                val name = if (pending) "pending-search" else "search"
+                val before = ui.toolbar("$name-before")
+                ui.tap(357, 818, after = 0)
+                val entering = ui.toolbar("$name-enter", 3)
+                val open = ui.toolbar(name)
+                assertEquals(3, setOf(before, entering, open).size, "Missing $name entrance")
+                ui.tap(32, 30, after = 0)
+                val leaving = ui.toolbar("$name-exit", 3)
+                val closed = ui.toolbar("$name-closed")
+                assertEquals(3, setOf(open, leaving, closed).size, "Missing $name exit")
+                assertTrue(before == closed, "The original $name toolbar should return")
+            } finally {
+                ui.close()
+            }
+        }
+    }
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class) // Send a typed character into the test scene.
+    @Test fun pendingSearchAnimatesEmptyStateAndFilteredResults() {
+        for (empty in listOf(true, false)) {
+            val ui = Ui(dark = !empty, initialMail = if (empty) Mail() else mail)
+            val name = if (empty) "pending-empty" else "pending-filter"
+            // Sample only the content. The animated toolbar and dock must not affect this assertion.
+            fun body(phase: String, frames: Int = 20) =
+                ui.pixels("$name-$phase", frames, 100 until 700 step 6, 200 until 1040 step 6)
+            try {
+                ui.tap(165, 818)
+                val before = body("before")
+                ui.tap(357, 818, after = if (empty) 0 else 20)
+                if (!empty) {
+                    val event = AwtKeyEvent(java.awt.Canvas(), AwtKeyEvent.KEY_TYPED, 0L, 0, AwtKeyEvent.VK_UNDEFINED, 'z')
+                    ui.scene.sendKeyEvent(KeyEvent(Key.Z, KeyEventType.Unknown, 'z'.code, nativeEvent = event))
+                }
+                val entering = body("enter", 3)
+                val noMatch = body("no-match")
+                assertEquals(3, setOf(before, entering, noMatch).size, "Missing $name transition to no matches")
+                ui.tap(32, 30, after = 0)
+                val leaving = body("exit", 3)
+                val closed = body("closed")
+                assertEquals(3, setOf(noMatch, leaving, closed).size, "Missing $name transition back")
+                assertTrue(before == closed, "Closing search should restore $name")
+            } finally {
+                ui.close()
+            }
+        }
+    }
+
+    @Test fun switchingSearchIgnoresLateCloseFromPreviousPane() {
+        val state = SearchState()
+        for (previous in SearchTarget.entries) {
+            for (next in SearchTarget.entries.filterNot { it == previous }) {
+                state.open(previous)
+                state.open(next)
+                state.close(previous)
+                assertEquals(next, state.active)
+                state.close(next)
+                assertNull(state.active)
+            }
+        }
+    }
+
+    @Test fun splitSearch() {
+        val ui = Ui(width = 1100, height = 760, dark = true)
+        try {
+            ui.tap(140, 717)
+            val before = ui.toolbar("split-pending")
+            val chats = ui.toolbar("split-chats", left = true)
+            ui.tap(342, 717)
+            val inbox = ui.toolbar("split-search", left = true)
+            assertTrue(inbox != chats)
+            ui.tap(1064, 30)
+            val pending = ui.toolbar("split-pending-search")
+            assertTrue(pending != before, "One tap should switch to pending search")
+            assertTrue(chats == ui.toolbar("split-chats-restored", left = true))
+            ui.tap(342, 717)
+            assertTrue(inbox == ui.toolbar("split-search-restored", left = true), "One tap should switch back to inbox search")
+            assertTrue(before == ui.toolbar("split-search-closed"))
+            ui.tap(32, 30)
+            assertTrue(chats == ui.toolbar("split-chats-closed", left = true))
+        } finally {
+            ui.close()
+        }
+    }
+
     @Test fun tabs() { Ui().run { tap(165, 818); shot("pending"); tap(260, 818); shot("settings"); close() } }
     @Test fun wideSettings() { Ui(width = 1100, height = 1300).run { tap(247, 1258); shot("wide-settings"); close() } }
     @Test fun management() {
@@ -184,22 +378,29 @@ class ScreensTest {
     }
     @Test fun removeDeviceDialog() {
         val ui = Ui(route = "devices")
-        ui.settle()
-        ui.tap(350, 228); ui.shot("device-menu")
-        ui.tap(320, 332); ui.shot("device-remove")
-        ui.close()
+        try {
+            ui.shot("device-list")
+            ui.tap(350, 228); ui.shot("device-menu")
+            ui.tap(320, 332); ui.shot("device-remove")
+        } finally {
+            ui.close()
+        }
     }
     @Test fun scanner() {
         for (state in CameraState.entries) {
             val scene = ImageComposeScene(800, 1720, Density(2f)) {
                 ScannerOverlay(state, "未识别到有效的羽铃配对码", state == CameraState.Unavailable, {}, {}, {})
             }
-            val image = scene.render(0)
-            System.getenv("WINGBELL_SCREENSHOTS")?.let {
-                File(it).mkdirs()
-                File(it, "scanner-$state.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
+            try {
+                scene.render(0).use { image ->
+                    System.getenv("WINGBELL_SCREENSHOTS")?.let { directory ->
+                        File(directory).mkdirs()
+                        image.encodeToData(EncodedImageFormat.PNG)!!.use { File(directory, "scanner-$state.png").writeBytes(it.bytes) }
+                    }
+                }
+            } finally {
+                scene.close()
             }
-            scene.close()
         }
     }
 }

@@ -22,7 +22,7 @@ internal val licenses: List<Pair<String, String>> by lazy {
         "SLF4J" to slf4jLicense,
         "ZXing" to apacheLicense,
         "ZXing Android Embedded" to apacheLicense,
-        "羽铃" to wingbellLicense
+        "WingBell" to wingbellLicense
     )
 }
 

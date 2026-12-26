@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.onSizeChanged
@@ -22,6 +23,7 @@ import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -59,53 +61,95 @@ internal fun Refreshable(
     }
 }
 
-internal fun Row.matches(query: String, day: LocalDate?): Boolean =
-    (day == null || dayOf(num("created")) == day) &&
-        (query.isBlank() || listOf("channel", "title", "body", "peer_subject", "peer_from", "peer_to")
-            .any { str(it).contains(query.trim(), ignoreCase = true) })
+private val searchFields = listOf("channel", "title", "body", "peer_subject", "peer_from", "peer_to")
+
+internal fun Row.matches(query: String, day: LocalDate?): Boolean {
+    if (day != null && dayOf(num("created")) != day) return false
+    val term = query.trim()
+    return term.isEmpty() || searchFields.any { str(it).contains(term, ignoreCase = true) } ||
+        channel().contains(term, ignoreCase = true)
+}
+
+internal enum class SearchTarget { Inbox, Pending, Chat }
+
+private sealed interface MessageContent {
+    class Results(val rows: List<Row>) : MessageContent
+    data object Empty : MessageContent
+    data class NoMatch(val byDate: Boolean) : MessageContent
+}
+
+/** Both panes share one owner, including while a toolbar is animating out. */
+@Stable
+internal class SearchState {
+    var active by mutableStateOf<SearchTarget?>(null)
+        private set
+
+    fun open(target: SearchTarget) {
+        active = target
+    }
+
+    fun close(target: SearchTarget) {
+        if (active == target) clear()
+    }
+
+    fun clear() { active = null }
+}
 
 @Composable
 internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages:List<Row>, back:(()->Unit)?,
              remove:(Set<Long>)->Unit, alert:(String)->Unit,
-             pendingSearch:Boolean=false, setSearch:(Boolean)->Unit={}, onComposing:(Boolean)->Unit={},
-             globalSearch:Boolean=false, archived:Boolean=false, draft:Draft=remember { Draft() }) {
+             searchState: SearchState, target: SearchTarget, onComposing:(Boolean)->Unit={},
+             archived:Boolean=false, draft:Draft=remember { Draft() }) {
     val scope=rememberCoroutineScope()
     val pending=thread==null
     val scroll=rememberLazyListState()
     val frame=rememberLayerBackdrop()
-    var query by remember { mutableStateOf("") }
-    var localSearch by remember { mutableStateOf(false) }
-    val search = if (pending) pendingSearch else localSearch
+    val globalSearch = target == SearchTarget.Inbox
+    // Keep the outgoing global search pane intact until its exit animation finishes.
+    val search = globalSearch || searchState.active == target
+    var query by remember(search) { mutableStateOf("") }
     val split = LocalSplit.current
     var selected by remember { mutableStateOf(setOf<Long>()) }
     LaunchedEffect(draft.reply, selected.isNotEmpty()) {
         if (pending) onComposing(draft.reply != null || selected.isNotEmpty())
     }
-    var date by remember { mutableStateOf<LocalDate?>(null) }
-    var showDate by remember { mutableStateOf(false) }
+    var date by remember(search) { mutableStateOf<LocalDate?>(null) }
+    var showDate by remember(search) { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
-    val visible=remember(messages,query,date) {
-        messages.filter { it.matches(query, date) }
+    val visible = remember(messages, query, date, AppLanguage.current) {
+        if (query.isBlank() && date == null) messages else messages.filter { it.matches(query, date) }
     }
-    LaunchedEffect(query, date) { if (search) scroll.scrollToItem(0) }
+    val body = when {
+        visible.isNotEmpty() -> remember(visible) { MessageContent.Results(visible) }
+        search -> MessageContent.NoMatch(date != null)
+        else -> MessageContent.Empty
+    }
+    LaunchedEffect(query, date) { if (search && visible.isNotEmpty()) scroll.scrollToItem(0) }
     var reading by remember { mutableStateOf<Long?>(null) }
     val article = visible.firstOrNull { it.num("id") == reading }
     LaunchedEffect(snapshot.linked, messages, draft.reply) {
         val question = draft.reply ?: return@LaunchedEffect
         if (!snapshot.linked || messages.none { it.num("id") == question.num("id") && it.waiting() }) draft.clear()
     }
-    val ids=visible.map { it.num("id") }.toSet()
+    val ids = remember(visible) { visible.mapTo(mutableSetOf()) { it.num("id") } }
     LaunchedEffect(ids) {
         selected = selected.intersect(ids)
         if (reading !in ids) reading = null
-        if (draft.quote?.num("id") !in messages.map { it.num("id") }) draft.quote = null
+        val quoteId = draft.quote?.num("id")
+        if (quoteId != null && messages.none { it.num("id") == quoteId }) draft.quote = null
     }
     val focus by inbox.focus.collectAsState()
-    fun closeSearch(){ query=""; localSearch=false;setSearch(false);date=null }
+    val focusManager = LocalFocusManager.current
+    fun closeSearch() {
+        if (searchState.active == target) {
+            focusManager.clearFocus()
+            searchState.close(target)
+        }
+    }
     fun mark(marked:Set<Long>) {
         scope.launch { try{inbox.mark(marked)}catch(e:Exception){alert(failureMessage(e))} }
     }
-    BackHandler(article != null || search || draft.reply!=null || selected.isNotEmpty()) {
+    BackHandler(article != null || searchState.active == target || draft.reply!=null || selected.isNotEmpty()) {
         when { article != null -> reading=null;selected.isNotEmpty()->selected=emptySet();draft.reply!=null ->draft.clear();else->closeSearch() }
     }
     LaunchedEffect(focus,thread?.key,visible.firstOrNull()?.num("id")) {
@@ -120,16 +164,16 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
     }
     val actions=buildList<Pair<String,()->Unit>> {
         if(selected.isNotEmpty()){
-            if(!pending && !archived && selected.size==1 && snapshot.linked) add("引用" to {
+            if(!pending && !archived && selected.size==1 && snapshot.linked) add(UiText.quote to {
                 draft.reply=null;draft.quote=visible.firstOrNull{it.num("id") in selected};selected=emptySet()
                 closeSearch()
             })
-            add((if(selected==ids)"取消全选" else "全选") to {selected=if(selected==ids) emptySet() else ids})
-            add("删除" to {remove(selected);selected=emptySet()})
+            add((if(selected==ids)UiText.deselectAll else UiText.selectAll) to {selected=if(selected==ids) emptySet() else ids})
+            add(UiText.delete to {remove(selected);selected=emptySet()})
         } else{
-            if(thread?.group!=null && snapshot.linked && !archived)add("管理群聊" to {edit=true})
-            add("搜索" to {localSearch=true})
-            add("全部已读" to {mark(messages.map{it.num("id")}.toSet())})
+            if(thread?.group!=null && snapshot.linked && !archived)add(UiText.manageGroup to {edit=true})
+            if (!search) add(UiText.search to { searchState.open(target) })
+            add(UiText.markAllRead to {mark(messages.map{it.num("id")}.toSet())})
         }
     }
     var pull by remember { mutableFloatStateOf(0f) }
@@ -154,15 +198,15 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
                 val start=pull>=threshold
                 pull=0f
                 if(start) {
-                    status="正在刷新"
+                    status=UiText.refreshing
                     scope.launch {
                         val startTime = kotlin.time.TimeSource.Monotonic.markNow()
                         val result = try {
                             inbox.sync()
-                            "已到最新"
+                            UiText.upToDate
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
-                            "刷新失败，请重试"
+                            UiText.refreshFailed
                         }
                         delay(540L - startTime.elapsedNow().inWholeMilliseconds)
                         status = result
@@ -182,43 +226,59 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
     val dockSpace = if (pending && !split && !search && selected.isEmpty()) 88.dp else 10.dp
     val bottomSpace = if (canSend) maxOf(76.dp, barHeight) else dockSpace
     Box(Modifier.fillMaxSize()) {
-        GlassPage(if(selected.isNotEmpty()) "已选 ${selected.size} 条" else thread?.name ?: article?.channel() ?: "待回复",
+        GlassPage(if(selected.isNotEmpty()) UiText.selectedMessages(selected.size) else thread?.name ?: article?.channel() ?: UiText.pending,
             when { article != null -> ({reading=null}); selected.isNotEmpty() -> ({selected=emptySet()}); else -> back },
             if(article != null || (pending && selected.isEmpty())) emptyList() else actions,
             source = frame,
+            selecting = selected.isNotEmpty(),
             inline = selected.isNotEmpty(),
             background = if (pending) androidx.compose.ui.graphics.SolidColor(pageColor) else conversationWash(),
-            search = if(pending && split && selected.isEmpty() && article == null) ({setSearch(true)}) else null,
+            search = if (!search && pending && split && selected.isEmpty() && article == null) ({ searchState.open(target) }) else null,
             field = if(article == null && search && selected.isEmpty()) {{
-                SearchBox(query,{query=it},::closeSearch,if(globalSearch)"搜索会话或消息" else if(pending)"搜索待回复消息" else "搜索当前会话",
+                SearchBox(query,{query=it},::closeSearch,if(globalSearch)UiText.searchAll else if(pending)UiText.searchPending else UiText.searchChat,
                     date?.toString(),if(messages.isEmpty()) null else ({showDate=true}),{date=null})
             }} else null
         ) { top ->
             Refreshable(inbox, pending && snapshot.linked && selected.isEmpty(), top, alert) {
-            Column(Modifier.align(Alignment.TopCenter).widthIn(max=760.dp).fillMaxSize()) {
-                if(visible.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth().nestedScroll(connection).padding(top=top,bottom=maxOf(86.dp,bottomSpace)+systemBottom),contentAlignment=Alignment.Center){
-                    Spacer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
-                    Empty(if(search)"没有找到匹配的消息" else if(pending)"暂无待回复的消息" else if(thread?.group!=null)"群聊已创建" else "暂无会话",
-                        when {
-                            date != null -> "更换日期或清除日期筛选"
-                            search -> "换个关键词试试"
-                            archived -> ""
-                            thread?.group != null -> thread.group.rows("members").joinToString("、") { it.channel() }
-                            !snapshot.linked -> "配对设备以获取消息"
-                            pending -> "下拉刷新"
-                            else -> ""
-                        },
-                        if(search) Glyph.SearchOffRounded else if(pending) Glyph.DoneAllRounded else Glyph.InboxOutlined)
+            val distance = with(density) { 12.dp.roundToPx() }
+            AnimatedContent(
+                targetState = body,
+                // Only switch scenes when the type changes. Keep the outgoing rows during their fade.
+                contentKey = { it::class },
+                modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize()
+                    .clipToBounds().nestedScroll(connection),
+                transitionSpec = { searchMotion(targetState is MessageContent.NoMatch, distance, horizontal = false) },
+                label = "Message results"
+            ) { content ->
+                if (content !is MessageContent.Results) {
+                    Box(Modifier.fillMaxSize().padding(top = top, bottom = maxOf(86.dp, bottomSpace) + systemBottom)) {
+                        Spacer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+                        if (content is MessageContent.NoMatch) {
+                            Empty(UiText.noMatch, if (content.byDate) UiText.tryDate else UiText.tryKeyword, Glyph.SearchOffRounded)
+                        } else {
+                            Empty(if (pending) UiText.noPending else if (thread.group != null) UiText.groupCreated else UiText.noChats,
+                                when {
+                                    archived -> ""
+                                    thread?.group != null -> thread.group.rows("members").joinToString(UiText.separator) { it.channel() }
+                                    !snapshot.linked -> UiText.pairHint
+                                    pending -> UiText.pullDown
+                                    else -> ""
+                                },
+                                if (pending) Glyph.DoneAllRounded else Glyph.InboxOutlined)
+                        }
+                    }
+                    return@AnimatedContent
                 }
-                else LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(connection),state=scroll,reverseLayout=!pending,
+                val rows = content.rows
+                LazyColumn(Modifier.fillMaxSize(),state=scroll,reverseLayout=!pending,
                     contentPadding=PaddingValues(start=16.dp,end=16.dp,top=top+6.dp,bottom=bottomSpace+systemBottom+4.dp+space),
                     verticalArrangement=Arrangement.spacedBy(12.dp,if(pending)Alignment.Top else Alignment.Bottom)) {
-                    if(search && !pending) item(key="results") { ResultCount(visible.size) }
-                    itemsIndexed(visible,key={_,m->m.num("id")}) { index,m ->
+                    if(search && !pending) item(key="results") { ResultCount(rows.size) }
+                    itemsIndexed(rows,key={_,m->m.num("id")}) { index,m ->
                         val id=m.num("id")
                         val active=id in selected || draft.reply?.num("id")==id
                         val stamp=m.num("created")
-                        val older=visible.getOrNull(if(pending)index-1 else index+1)
+                        val older=rows.getOrNull(if(pending)index-1 else index+1)
                         fun toggle(){selected=if(id in selected)selected-id else selected+id}
                         Column {
                             if(older==null || dayOf(older.num("created"))!=dayOf(stamp)) {
@@ -275,13 +335,13 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
                 FilledTonalButton({ scope.launch { scroll.animateScrollToItem(0) } }) {
                     Icon(Glyph.ArrowDownward, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (search) "回到末条" else "回到最新")
+                    Text(if (search) UiText.lastResult else UiText.latest)
                 }
             }
             if(space>0.dp) Row(Modifier.align(Alignment.BottomCenter).padding(bottom=bottomSpace+systemBottom)
                 .fillMaxWidth().height(space),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
-                if(status=="正在刷新") CircularProgressIndicator(Modifier.size(15.dp),strokeWidth=2.dp)
-                Text(status.ifEmpty {if(pull>=threshold)"松开刷新" else "上拉刷新"},Modifier.padding(horizontal=6.dp),fontSize=13.sp,maxLines=1)
+                if(status==UiText.refreshing) CircularProgressIndicator(Modifier.size(15.dp),strokeWidth=2.dp)
+                Text(status.ifEmpty {if(pull>=threshold)UiText.releaseRefresh else UiText.pullUp},Modifier.padding(horizontal=6.dp),fontSize=13.sp,maxLines=1)
             }
         }
         AnimatedVisibility(canSend, modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -302,7 +362,7 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
         DatePickerDialog({showDate=false},confirmButton={TextButton({
             date=picker.selectedDateMillis?.let { Instant.fromEpochMilliseconds(it).toLocalDateTime(TimeZone.UTC).date }
             showDate=false
-        }){Text("确定")}},dismissButton={TextButton({showDate=false;date=null}){Text("清除")}}) { DatePicker(picker) }
+        }){Text(UiText.ok)}},dismissButton={TextButton({showDate=false;date=null}){Text(UiText.clear)}}) { DatePicker(picker) }
     }
     if(edit)GroupEditor(inbox,snapshot.mail.threads(),thread?.group,emptySet(),{edit=false}){edit=false;if(it.isBlank())back?.invoke()}
 }
@@ -311,7 +371,7 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
 private fun ResultCount(count: Int) {
     Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
         HorizontalDivider(Modifier.width(28.dp))
-        Text("共 $count 条结果", Modifier.padding(horizontal = 12.dp),
+        Text(UiText.results(count), Modifier.padding(horizontal = 12.dp),
             style = MaterialTheme.typography.labelMedium, color = palette.onSurfaceVariant)
         HorizontalDivider(Modifier.width(28.dp))
     }
@@ -321,7 +381,7 @@ private fun ResultCount(count: Int) {
 private fun Received(received: Boolean, color: Color = if (received) palette.primary else palette.onSurfaceVariant) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(if (received) Glyph.DoneAllRounded else Glyph.ScheduleRounded, null, Modifier.size(15.dp), color)
-        Text(if (received) "已收到" else "待接收", Modifier.padding(start = 3.dp),
+        Text(if (received) UiText.received else UiText.notReceived, Modifier.padding(start = 3.dp),
             style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
@@ -340,7 +400,7 @@ private fun PeerHeader(m: Row, mail: Mail) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             member(from, mail.avatar(m))
             if (to.isNotBlank()) {
-                Text("发给", Modifier.padding(horizontal = 7.dp),
+                Text(UiText.sentTo, Modifier.padding(horizontal = 7.dp),
                     style = MaterialTheme.typography.labelMedium, color = palette.onSurfaceVariant)
                 member(to, mail.recipientAvatar(m))
             }
@@ -350,9 +410,9 @@ private fun PeerHeader(m: Row, mail: Mail) {
         TooltipBox(TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above), {
             PlainTooltip {
                 Text(when {
-                    to.isBlank() -> if (received) "其他群成员均已拉取这条消息" else "仍有群成员未拉取这条消息"
-                    received -> "接收方已拉取这条消息"
-                    else -> "等待接收方拉取这条消息"
+                    to.isBlank() -> if (received) UiText.groupReceived else UiText.groupPending
+                    received -> UiText.recipientReceived
+                    else -> UiText.recipientPending
                 })
             }
         }, rememberTooltipState()) { Received(received) }
@@ -381,7 +441,7 @@ private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Bo
         }
         Row(verticalAlignment=Alignment.CenterVertically) {
             if (selecting) Icon(if (active) Icons.Default.CheckCircle else Glyph.RadioUnchecked,
-                if (active) "已选中" else "未选中", Modifier.padding(end=10.dp).size(22.dp),
+                if (active) UiText.checked else UiText.unchecked, Modifier.padding(end=10.dp).size(22.dp),
                 if (active) palette.primary else palette.outline)
             Text(m.str("peer_subject").ifEmpty { m.str("title") },Modifier.weight(1f).padding(end=10.dp),
                 style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -395,13 +455,13 @@ private fun MessageCard(m:Row,mail:Mail,active:Boolean,pending:Boolean,linked:Bo
         if(m.str("display")=="live")LinearProgressIndicator(progress={m.num("progress")/100f},modifier=Modifier.fillMaxWidth())
         val status = when {
             m.str("display") == "question" -> when {
-                m.yes("answered") -> "已回复"
-                !linked -> "历史问题"
-                active && !selecting -> "正在回复"
-                else -> "点击回复"
+                m.yes("answered") -> UiText.answered
+                !linked -> UiText.oldQuestion
+                active && !selecting -> UiText.replying
+                else -> UiText.tapReply
             }
-            m.str("priority") == "urgent" -> "紧急"
-            m.str("priority") == "high" -> "重要"
+            m.str("priority") == "urgent" -> UiText.urgent
+            m.str("priority") == "high" -> UiText.important
             else -> null
         }
         if (status != null) Text(status, color = if (m.str("priority") == "urgent") palette.error else palette.primary,
@@ -416,6 +476,6 @@ private fun MessageExtras(m: Row) {
             color = palette.primary, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
     (m["quote"] as? Row)?.let {
-        QuotePreview(if (it.str("author") == "user") "我" else it.str("author"), it.str("text"))
+        QuotePreview(if (it.str("author") == "user") UiText.me else it.str("author"), it.str("text"))
     }
 }

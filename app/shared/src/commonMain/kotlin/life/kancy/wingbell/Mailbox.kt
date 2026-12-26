@@ -17,6 +17,8 @@ interface Device {
     fun saveMail(id: String, data: String)
     fun preference(key: String): String?
     fun setPreference(key: String, value: String)
+    fun languageChanged() {}
+    fun onUiReady() {}
     /** Both return whether another app could be opened. */
     fun open(url: String): Boolean
     fun settings(kind: String): Boolean
@@ -50,15 +52,15 @@ data class Snapshot(
 
 fun failureMessage(e: Throwable) = when (e) {
     is ApiError -> when (e.status) {
-        401 -> "配对已失效，请重新配对"
-        403 -> "当前设备没有权限"
-        404 -> "未找到记录，请检查服务端版本"
-        409 -> "状态已变化，请刷新后重试"
-        429 -> "请求过于频繁，请稍后重试"
-        else -> "服务请求失败（${e.status}）"
+        401 -> UiText.pairingExpired
+        403 -> UiText.noPermission
+        404 -> UiText.notFound
+        409 -> UiText.stateChanged
+        429 -> UiText.rateLimited
+        else -> UiText.requestFailed(e.status)
     }
-    is IllegalArgumentException -> "请检查服务器地址和输入内容"
-    else -> "操作失败，请检查网络和本地存储后重试"
+    is IllegalArgumentException -> UiText.checkInput
+    else -> UiText.operationFailed
 }
 
 class Mailbox(
@@ -91,7 +93,7 @@ class Mailbox(
             start()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            state.value = Snapshot(problem = "无法读取本机配对或历史，原数据已保留")
+            state.value = Snapshot(problem = UiText.restoreFailed)
         }
     }
 
@@ -126,7 +128,7 @@ class Mailbox(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (e !is ApiError || e.status != 401) {
-                    state.update { it.copy(problem = "已完成新配对。旧配对可能仍然有效，请在原账号的设备列表中核对。") }
+                    state.update { it.copy(problem = UiText.pairedAgain) }
                 }
             }
         }

@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "羽鈴";
+"NSCameraUsageDescription" = "掃描羽鈴配對 QR Code";
+"NSPhotoLibraryUsageDescription" = "從相簿讀取配對碼或群組頭像";

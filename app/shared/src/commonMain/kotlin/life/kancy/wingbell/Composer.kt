@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -69,7 +70,7 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
     fun submit() {
         if (draft.sending || draft.text.isBlank()) return
         if (members.isNotEmpty() && draft.mentions.isEmpty() && mentionSign.containsMatchIn(draft.text)) {
-            draft.error = "请用 @ 选择要提醒的会话。"
+            draft.error = UiText.useMention
             return
         }
         draft.sending = true
@@ -83,12 +84,12 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
                 if (e is CancellationException) throw e
                 val status = (e as? ApiError)?.status
                 draft.error = if (question != null) {
-                    if (status in listOf(404, 409, 410)) "此问题已失效或已回复" else "发送失败，请检查网络后重试"
+                    if (status in listOf(404, 409, 410)) UiText.expiredQuestion else UiText.sendFailed
                 } else when (status) {
-                    404 -> "会话已失效或服务器尚未支持发送。"
-                    409 -> "群成员已变化，请重新选择要提醒的会话。"
-                    422 -> "原消息已失效或无法分享给当前成员，请取消引用。"
-                    else -> "发送未确认，请重试。"
+                    404 -> UiText.chatUnavailable
+                    409 -> UiText.membersChanged
+                    422 -> UiText.quoteUnavailable
+                    else -> UiText.sendUnconfirmed
                 }
             } finally {
                 draft.sending = false
@@ -118,7 +119,7 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
                     question.str("title"), Modifier.weight(1f).padding(start = 8.dp), maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, color = palette.primary
                 )
-                IconButton({ draft.clear() }, enabled = !draft.sending) { Icon(Icons.Default.Close, "关闭回复", Modifier.size(20.dp)) }
+                IconButton({ draft.clear() }, enabled = !draft.sending) { Icon(Icons.Default.Close, UiText.closeReply, Modifier.size(20.dp)) }
             }
             val choices = question.choices()
             if (choices.isNotEmpty()) Row(
@@ -142,11 +143,11 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).padding(start = 6.dp)) {
                     QuotePreview(
-                        if (quote.yes("from_user")) "我" else quote.str("peer_from").ifBlank { quote.channel() },
+                        if (quote.yes("from_user")) UiText.me else quote.str("peer_from").ifBlank { quote.channel() },
                         quote.str("body")
                     )
                 }
-                IconButton({ draft.quote = null }, enabled = !draft.sending) { Icon(Icons.Default.Close, "取消引用", Modifier.size(20.dp)) }
+                IconButton({ draft.quote = null }, enabled = !draft.sending) { Icon(Icons.Default.Close, UiText.cancelQuote, Modifier.size(20.dp)) }
             }
         }
         if (draft.mentions.isNotEmpty()) Row(
@@ -156,13 +157,13 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
                 InputChip(
                     selected = true, onClick = { draft.mentions = draft.mentions - ref }, enabled = !draft.sending,
                     avatar = { Avatar(label, snapshot.mail.avatars.str(ref), 20.dp) },
-                    label = { Text("@$label") }, trailingIcon = { Icon(Icons.Default.Close, "移除提及", Modifier.size(16.dp)) }
+                    label = { Text("@$label") }, trailingIcon = { Icon(Icons.Default.Close, UiText.removeMention, Modifier.size(16.dp)) }
                 )
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {
             if (members.isNotEmpty()) IconButton({ typed = false; picking = true }, enabled = !draft.sending) {
-                Icon(Glyph.AlternateEmail, "提及会话")
+                Icon(Glyph.AlternateEmail, UiText.mention)
             }
             TextField(
                 draft.text, { value ->
@@ -178,7 +179,7 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
                 },
                 Modifier.weight(1f), enabled = !draft.sending, shape = RoundedCornerShape(26.dp), colors = fieldColors,
                 maxLines = if (question == null) 4 else 3,
-                placeholder = { Text(if (question == null) "发送消息…" else "回复这条消息…", maxLines = 1) }
+                placeholder = { Text(if (question == null) UiText.messageHint else UiText.replyHint, maxLines = 1) }
             )
             val enabled = draft.text.isNotBlank() && !draft.sending
             FilledIconButton(
@@ -189,7 +190,7 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
                 )
             ) {
                 if (draft.sending) CircularProgressIndicator(Modifier.size(20.dp), color = palette.onPrimary, strokeWidth = 2.dp)
-                else Icon(Icons.Default.Send, if (question == null) "发送消息" else "发送回复")
+                else Icon(Icons.AutoMirrored.Filled.Send, if (question == null) UiText.sendMessage else UiText.sendReply)
             }
         }
         draft.error?.let {
@@ -198,7 +199,7 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
     }
     if (picking) ModalBottomSheet({ picking = false }) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 20.dp)) {
-            ListItem({ Text("选择要提醒的会话") }, supportingContent = { Text("群成员都能看到消息和引用。") }, colors = sheetItem())
+            ListItem({ Text(UiText.chooseMention) }, supportingContent = { Text(UiText.mentionVisibility) }, colors = sheetItem())
             members.forEach { member ->
                 val ref = member.str("ref")
                 val name = member.str("channel")
@@ -211,8 +212,8 @@ internal fun ComposeBar(inbox: Mailbox, snapshot: Snapshot, thread: Thread?, dra
                         picking = false
                     },
                     leadingContent = { Avatar(name, snapshot.mail.avatars.str(ref), 40.dp) },
-                    supportingContent = if (members.count { it.str("channel") == name } > 1) ({ Text("会话 · ${ref.takeLast(6)}") }) else null,
-                    trailingContent = { if (ref in draft.mentions) Icon(Icons.Default.Check, "已选择") },
+                    supportingContent = if (members.count { it.str("channel") == name } > 1) ({ Text(UiText.chatLabel(ref.takeLast(6))) }) else null,
+                    trailingContent = { if (ref in draft.mentions) Icon(Icons.Default.Check, UiText.chosen) },
                     colors = sheetItem()
                 )
             }

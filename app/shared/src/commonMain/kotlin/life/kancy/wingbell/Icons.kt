@@ -9,6 +9,10 @@ import androidx.compose.ui.unit.dp
 // Material Icons by Google, converted to vector paths for the shared UI.
 // https://github.com/google/material-design-icons · CC BY 4.0, see MATERIAL_ICONS_LICENSE.
 internal object Glyph {
+    val Language by lazy {
+        symbol("Language", "M12,2a10,10 0,1 0,0 20a10,10 0,1 0,0 -20zM5.07,8a8,8 0,0 1,4.01 -3.45A16,16 0,0 0,8.17 8zM10.22,8Q10.8,5.2 12,4Q13.2,5.2 13.78,8zM15.83,8a16,16 0,0 0,-0.91 -3.45A8,8 0,0 1,18.93 8zM4.25,10H7.9Q7.65,12 7.9,14H4.25Q3.75,12 4.25,10zM9.92,10H14.08Q14.32,12 14.08,14H9.92Q9.68,12 9.92,10zM16.1,10H19.75Q20.25,12 19.75,14H16.1Q16.35,12 16.1,10zM5.07,16H8.17A16,16 0,0 0,9.08 19.45A8,8 0,0 1,5.07 16zM10.22,16H13.78Q13.2,18.8 12,20Q10.8,18.8 10.22,16zM15.83,16H18.93A8,8 0,0 1,14.92 19.45A16,16 0,0 0,15.83 16z")
+    }
+
     private fun icon(name: String, data: String) =
         ImageVector.Builder(name, 24.dp, 24.dp, 512f, 512f)
             .addPath(PathParser().parsePathString(data).toNodes(), fill = SolidColor(Color.Black))

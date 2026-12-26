@@ -31,9 +31,13 @@ fun dayLabel(stamp: Long): String {
     val today=dayOf(epoch())
     val day=dayOf(stamp)
     return when(day) {
-        today -> "今天"
-        today.minus(1,DateTimeUnit.DAY) -> "昨天"
-        else -> (if(day.year != today.year) "${day.year}年" else "")+"${day.monthNumber}月${day.dayOfMonth}日"
+        today -> UiText.today
+        today.minus(1,DateTimeUnit.DAY) -> UiText.yesterday
+        else -> if (AppLanguage.current == AppLanguage.English) {
+            if (day.year == today.year) day.toString().drop(5) else day.toString()
+        } else {
+            (if (day.year == today.year) "" else "${day.year}年") + "${day.month.number}月${day.day}日"
+        }
     }
 }
 fun shortTime(stamp: Long, showDay: Boolean = true): String {
@@ -45,7 +49,7 @@ expect fun decodeImage(bytes: ByteArray): ImageBitmap?
 
 internal val images=mapOf("robot" to "🤖","fox" to "🦊","penguin" to "🐧","cat" to "🐱","owl" to "🦉",
     "panda" to "🐼","whale" to "🐳","rocket" to "🚀","planet" to "🪐","star" to "⭐","leaf" to "🌿","bell" to "🔔",
-    "books" to "📚","palette" to "🎨","gear" to "⚙️","satellite" to "🛰️","group" to "群")
+    "books" to "📚","palette" to "🎨","gear" to "⚙️","satellite" to "🛰️")
 private fun initial(name: String) =
     if (name.isEmpty()) "?" else name.take(if (name[0].isHighSurrogate()) 2 else 1).uppercase()
 @Composable
@@ -54,7 +58,7 @@ fun Avatar(name: String, avatar: String, size: Dp=52.dp) {
         if(avatar.startsWith("png:iVBORw0KGgo") && avatar.length < 98304)
             runCatching { decodeImage(Base64.decode(avatar.drop(4))) }.getOrNull() else null
     }
-    val preset = images[avatar]
+    val preset = if (avatar == "group") UiText.group.first().toString() else images[avatar]
     val primary = palette.primary
     val tint = remember(primary,name,preset) {
         val hi = maxOf(primary.red,primary.green,primary.blue)
@@ -88,7 +92,7 @@ private val bullet = Regex("""^[-*+] +""")
 private val markup = Regex("""`([^`]+)`|\*\*([^*]+)\*\*""")
 
 internal fun messagePreview(body: String): String =
-    body.replace(imageTag) { ("[图片] " + it.groupValues[1]).trimEnd() }.lineSequence()
+    body.replace(imageTag) { (UiText.imageLabel + " " + it.groupValues[1]).trimEnd() }.lineSequence()
         .map { it.trim() }.filter { it.isNotEmpty() }
         .joinToString("\n") { line ->
             line.replaceFirst(linePrefix, "").replaceFirst(bullet, "• ")
@@ -116,7 +120,7 @@ private val publicMedia by lazy {
 internal fun RemoteImage(alt: String, source: String) {
     val url = remember(source) { webAddress(source, image = true) }
     if (url == null) {
-        Text(alt.ifBlank { "图片" } + "（仅支持 HTTPS 图片）")
+        Text(alt.ifBlank { UiText.image } + UiText.httpsOnly)
         return
     }
     var attempt by remember(source) { mutableIntStateOf(0) }
@@ -144,7 +148,7 @@ internal fun RemoteImage(alt: String, source: String) {
         loading -> CircularProgressIndicator(Modifier.size(24.dp))
         bitmap != null -> Image(checkNotNull(bitmap), alt, Modifier.heightIn(max = 360.dp).clip(RoundedCornerShape(12.dp)))
         else -> TextButton({ attempt++ }) {
-            val action = if (attempt == 0) "点按加载图片" else "加载失败，点按重试"
+            val action = if (attempt == 0) UiText.loadImage else UiText.retryImage
             Text(listOf(alt, "$action · ${url.host}").filter { it.isNotEmpty() }.joinToString("\n"))
         }
     }
@@ -161,8 +165,8 @@ internal fun Attachment(encoded: String, alt: String, thumbnail: Boolean) {
     }
     val bounds = if (thumbnail) Modifier.sizeIn(maxWidth = 320.dp, maxHeight = 190.dp)
         else Modifier.sizeIn(maxWidth = 720.dp, maxHeight = 600.dp)
-    image?.let { Image(it, alt.ifBlank { "内嵌图片" }, bounds.clip(RoundedCornerShape(12.dp))) }
-        ?: Text("内嵌图片不可用", color = palette.onSurfaceVariant)
+    image?.let { Image(it, alt.ifBlank { UiText.inlineImage }, bounds.clip(RoundedCornerShape(12.dp))) }
+        ?: Text(UiText.missingImage, color = palette.onSurfaceVariant)
 }
 
 @Composable
@@ -176,7 +180,7 @@ internal fun Snippet(message: Row, inRoom: Boolean) {
     }
     val marker = remember(body, data) { if (data.isEmpty()) null else embedded.find(body) }
     @Composable fun part(text: String) {
-        val preview = remember(text) { messagePreview(text) }
+        val preview = remember(text, AppLanguage.current) { messagePreview(text) }
         if (preview.isNotBlank()) Text(preview, maxLines = limit, lineHeight = 21.sp,
             style = MaterialTheme.typography.bodyMedium, color = palette.onSurfaceVariant,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)

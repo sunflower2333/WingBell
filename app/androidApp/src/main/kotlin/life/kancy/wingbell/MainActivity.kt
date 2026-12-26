@@ -16,6 +16,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.io.ByteArrayOutputStream
@@ -96,6 +100,7 @@ class BellApplication : Application(), Device {
     override val version get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
     override fun onCreate() {
         super.onCreate()
+        AppLanguage.restore(this, resources.configuration.locales[0].toLanguageTag())
         InboxRuntime.mailbox = inbox
         InboxRuntime.onExit = { host?.finishAndRemoveTask() }
         scope.launch {
@@ -122,6 +127,26 @@ class BellApplication : Application(), Device {
             }
         }
     }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val before = AppLanguage.current
+        AppLanguage.restore(this, newConfig.locales[0].toLanguageTag())
+        if (AppLanguage.current != before) languageChanged()
+    }
+
+    override fun languageChanged() {
+        notices.refreshChannels()
+        InboxRuntime.service?.languageChanged()
+    }
+
+    override fun onUiReady() {
+        if (Build.VERSION.SDK_INT >= 33 && !notificationsAllowed() && preference("asked") == null) {
+            val activity = host ?: return
+            setPreference("asked", "1")
+            activity.requestNotifications()
+        }
+    }
+
     override fun loadAccount() = credentials.read("session")
     override fun saveAccount(value: String) = credentials.write("session", value)
     private fun file(id: String): AtomicFile {
@@ -185,16 +210,16 @@ class BellApplication : Application(), Device {
             val kind = kind(m)
             val progress = m.num("progress").toInt()
             val state = when (kind) {
-                "live" -> "正在执行 · $progress%"
-                "done" -> "任务已结束"
-                "question" -> "需要回复"
-                "alert" -> "收到一条提醒"
-                else -> "收到一条新消息"
+                "live" -> UiText.progress(progress)
+                "done" -> UiText.taskEnded
+                "question" -> UiText.replyRequired
+                "alert" -> UiText.newAlert
+                else -> UiText.newMessage
             }
             notices.show(mapOf(
                 "device" to account.id, "id" to m.num("id"), "tag" to tag(account,m),
-                "title" to if (mail.private) "羽铃 · $state" else m.str("title"),
-                "text" to if (mail.private) "打开羽铃查看详情" else m.str("body"),
+                "title" to if (mail.private) UiText.appTitle(state) else m.str("title"),
+                "text" to if (mail.private) UiText.openDetails else m.str("body"),
                 "display" to kind, "priority" to m.str("priority").ifBlank { "normal" },
                 "activeTask" to m.str("task_id").isNotEmpty(), "progress" to progress,
                 "choices" to if (mail.private) null else m.choices(), "expires" to m.num("expires")
@@ -211,12 +236,6 @@ class BellApplication : Application(), Device {
 }
 
 class MainActivity : ComponentActivity() {
-    override fun attachBaseContext(newBase: Context) {
-        // Keep Material components in the same language as WingBell without changing system settings.
-        val config = Configuration(newBase.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
-        super.attachBaseContext(newBase.createConfigurationContext(config))
-    }
-
     private val app get() = application as BellApplication
     private var callback: ((String?) -> Unit)? = null
     private val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -246,8 +265,8 @@ class MainActivity : ComponentActivity() {
         val crop = Bitmap.createBitmap(image, (image.width - side) / 2, (image.height - side) / 2, side, side)
         return Base64.encode(Bitmap.createScaledBitmap(crop, 128, 128, true).png())
     }
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         app.host = this
         setContent {
@@ -257,7 +276,20 @@ class MainActivity : ComponentActivity() {
                 dark -> dynamicDarkColorScheme(this)
                 else -> dynamicLightColorScheme(this)
             }
-            WingBell(app.inbox, colors)
+            // Localize Material resources (including the calendar) without restarting the activity.
+            val config = LocalConfiguration.current
+            val language = AppLanguage.current
+            val localized = remember(config, language) {
+                createConfigurationContext(Configuration(config).apply {
+                    setLocale(Locale.forLanguageTag(language.tag))
+                })
+            }
+            CompositionLocalProvider(
+                LocalContext provides localized,
+                LocalConfiguration provides localized.resources.configuration
+            ) {
+                WingBell(app.inbox, colors)
+            }
         }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); route() }
@@ -277,10 +309,6 @@ class MainActivity : ComponentActivity() {
         InboxRuntime.setVisible(this, true)
         app.inbox.resume()
         route()
-        if (Build.VERSION.SDK_INT >= 33 && app.preference("asked") == null) {
-            app.setPreference("asked", "1")
-            requestNotifications()
-        }
         app.refreshPush()
     }
     fun requestNotifications() {

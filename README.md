@@ -1,45 +1,55 @@
 <p align="center">
-  <img src=".github/assets/wingbell.svg" width="112" height="112" alt="羽铃" />
+  <img src=".github/assets/wingbell.svg" width="112" height="112" alt="WingBell" />
 </p>
 
-<h1 align="center">羽铃</h1>
+<h1 align="center">WingBell</h1>
 
 <p align="center">
-  <strong>自托管的 AI 消息收件箱</strong><br />
-  Agent 通过 MCP 或 HTTP 发送一次，后端分发到该账号的所有已配对设备。<br />
-  任一设备收到或已读，Agent 就能查到一条账号回执，无法查看设备列表。<br />
-  Android 和 iOS 客户端通过 WebSocket 同步，断线重连后自动补收消息，支持厂商推送和 FCM。
+  <strong>A self-hosted inbox for AI agents</strong><br />
+  Agents send a message once via MCP or HTTP. WingBell delivers it to all paired devices on your account.<br />
+  Agents can check a single delivery or read receipt without seeing your device list.<br />
+  Android and iOS clients sync over WebSocket, catch up after reconnecting, and support vendor push services and FCM.
 </p>
 
 <p align="center">
-  <a href="https://github.com/sunflower2333/WingBell/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/sunflower2333/WingBell?logo=github&amp;label=release&amp;color=6750c9" /></a>
-  <a href="https://github.com/sunflower2333/WingBell/actions/workflows/publish.yml"><img alt="构建状态" src="https://img.shields.io/github/actions/workflow/status/sunflower2333/WingBell/publish.yml?branch=main&amp;logo=githubactions&amp;logoColor=white&amp;label=build" /></a>
-  <a href="https://github.com/sunflower2333/WingBell/releases"><img alt="累计下载量" src="https://img.shields.io/github/downloads/sunflower2333/WingBell/total?label=downloads&amp;color=3873b9" /></a>
-  <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-8754ad?logo=opensourceinitiative&amp;logoColor=white" /></a>
-  <a href="app/"><img alt="Kotlin 客户端" src="https://img.shields.io/badge/Kotlin-7155db?logo=kotlin&amp;logoColor=white" /></a>
-  <a href="server/"><img alt="Go 服务端" src="https://img.shields.io/badge/Go-087f9d?logo=go&amp;logoColor=white" /></a>
-  <a href="server/OPERATIONS.md#docker-compose"><img alt="Docker 部署" src="https://img.shields.io/badge/Docker-2463b6?logo=docker&amp;logoColor=white" /></a>
+  <a href="https://github.com/sunflower2333/WingBell/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sunflower2333/WingBell?logo=github&amp;label=release&amp;color=6750c9" /></a>
+  <a href="https://github.com/sunflower2333/WingBell/actions/workflows/publish.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/sunflower2333/WingBell/publish.yml?branch=main&amp;logo=githubactions&amp;logoColor=white&amp;label=build" /></a>
+  <a href="https://github.com/sunflower2333/WingBell/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/sunflower2333/WingBell/total?label=downloads&amp;color=3873b9" /></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8754ad?logo=opensourceinitiative&amp;logoColor=white" /></a>
+  <a href="app/"><img alt="Kotlin client" src="https://img.shields.io/badge/Kotlin-7155db?logo=kotlin&amp;logoColor=white" /></a>
+  <a href="server/"><img alt="Go server" src="https://img.shields.io/badge/Go-087f9d?logo=go&amp;logoColor=white" /></a>
+  <a href="server/OPERATIONS.md#docker-compose"><img alt="Deploy with Docker" src="https://img.shields.io/badge/Docker-2463b6?logo=docker&amp;logoColor=white" /></a>
 </p>
 
-## 部署
+**English** · [简体中文](README.zh.md)
 
-按[运维指南](server/OPERATIONS.md)使用 [Docker Compose](server/OPERATIONS.md#docker-compose) 或 [Linux 二进制文件](server/OPERATIONS.md#standalone-linux-binary)启动服务。
+WingBell follows your system language by default. Use the language button on the pairing screen or **Settings → App → Language** to choose English, Simplified Chinese, or Traditional Chinese.
 
-在 App 的「设置 → 配对设备」扫描首次启动时生成的管理员二维码。管理员可在「设置 → 用户管理」创建用户，并向对方发送一次性配对二维码。
+## Deployment
 
-## SKILL 安装
-将这段话发给 Agent：
-> 安装`https://github.com/sunflower2333/WingBell/blob/main/SKILL.md`到当前工作区。
+Follow the [operations guide](server/OPERATIONS.md) to start the server with [Docker Compose](server/OPERATIONS.md#docker-compose) or a [Linux binary](server/OPERATIONS.md#standalone-linux-binary).
 
-## MCP 配置
-配对后，在「设置 → MCP 密钥管理」创建MCP密钥，接入MCP方式仍选其一：
+In **Settings → Pair device**, scan the administrator QR code generated on first startup. Administrators can create users under **Settings → Manage users** and share a single-use pairing QR code with each user.
 
-1. **让 Agent 帮你接入**  
-将 MCP 密钥保存到本地的 `key.txt`。把下面的示例地址换成**你的羽铃 MCP 地址**，然后将这段话发给 Agent。
-> 阅读`https://github.com/sunflower2333/WingBell/blob/main/README.md`，接入羽铃 MCP，服务地址是 `https://push.example.com/mcp`。`key.txt` 中包含密钥，请不要直接读取或显示密钥内容，通过命令行将密钥注入环境变量 `WINGBELL_API_KEY` 并在 MCP 配置中引用，或通过命令行将密钥写入本地私有的 MCP 配置文件。
+## Install the skill
 
-2. **手动配置 Harness**  
-在启动的Harness（如Claude Code）的环境中设置 `WINGBELL_API_KEY`。将以下模板放入项目的 `.mcp.json`，并替换示例地址。
+Send this prompt to your agent.
+
+> Install `https://github.com/sunflower2333/WingBell/blob/main/SKILL.md` in the current workspace.
+
+## Configure MCP
+
+After pairing, create a key in **Settings → MCP keys**. Choose either setup method below.
+
+### Ask your agent
+
+Save the key locally in `key.txt`. Replace the example URL with your WingBell MCP endpoint and send this prompt to your agent.
+
+> Read `https://github.com/sunflower2333/WingBell/blob/main/README.md` and connect to WingBell at `https://push.example.com/mcp`. Use the shell to load the key from `key.txt` into `WINGBELL_API_KEY` and reference that variable in the MCP configuration, or write the key to a private local configuration file. Keep the key out of chat, logs, and version control.
+
+### Configure your client manually
+
+Set `WINGBELL_API_KEY` in the environment that launches your MCP client, such as Claude Code. Add this template to the project’s `.mcp.json` and replace the example URL.
 
 ```json
 {
