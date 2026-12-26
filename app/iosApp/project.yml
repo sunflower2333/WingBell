@@ -18,8 +18,8 @@ targets:
         SWIFT_VERSION: 5.0
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         OTHER_LDFLAGS: "$(inherited) -lc++ -lsqlite3 -framework Metal -framework CoreText"
-        MARKETING_VERSION: "0.1.5"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "0.1.6"
+        CURRENT_PROJECT_VERSION: "9"
     info:
       path: build/Info.plist
       properties:
