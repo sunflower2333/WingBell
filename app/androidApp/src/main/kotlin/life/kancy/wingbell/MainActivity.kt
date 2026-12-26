@@ -97,7 +97,8 @@ class BellApplication : Application(), Device {
         else -> "generic"
     }
     override val glass get() = Build.VERSION.SDK_INT >= 33
-    override val version get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+    override val version get() = BuildConfig.VERSION_NAME
+    override val aboutVersion get() = BuildConfig.ABOUT_VERSION
     override fun onCreate() {
         super.onCreate()
         AppLanguage.restore(this, resources.configuration.locales[0].toLanguageTag())

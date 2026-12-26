@@ -10,8 +10,9 @@ fun git(vararg args: String) = providers.exec {
     commandLine("git", *args)
     isIgnoreExitValue = true
 }.standardOutput.asText.get().trim()
-val revision = git("rev-parse", "--short=7", "HEAD")
-val dirty = git("status", "--porcelain", "--", ".").isNotBlank()
+val revision = git("rev-parse", "--short=7", "HEAD").takeIf { it.matches(Regex("[0-9a-f]{7,40}")) }
+val dirty = revision != null && git("status", "--porcelain", "--", ".").isNotBlank()
+val aboutVersion = listOfNotNull(releaseVersion.first(), revision, "dirty".takeIf { dirty }).joinToString("-")
 val withPush = providers.environmentVariable("WINGBELL_NATIVE_PUSH").orNull == "true"
 val legacy = providers.environmentVariable("WINGBELL_CLIENT_JSON").orNull
     ?.takeIf { withPush && it.isNotBlank() }
@@ -32,8 +33,9 @@ android {
         applicationId = "life.kancy.wingbell"
         minSdk = 24
         targetSdk = 35
-        versionName = listOfNotNull(releaseVersion.first(), revision.ifEmpty { null }, "dirty".takeIf { dirty }).joinToString("-")
+        versionName = releaseVersion.first()
         versionCode = releaseVersion.last().toInt()
+        buildConfigField("String", "ABOUT_VERSION", "\"$aboutVersion\"")
         for ((key,value) in clientSettings) {
             val safe = value.replace("\\","\\\\").replace("\"","\\\"")
             buildConfigField("String",key,"\"$safe\"")

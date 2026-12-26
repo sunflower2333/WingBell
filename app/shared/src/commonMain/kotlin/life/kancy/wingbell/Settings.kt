@@ -330,7 +330,7 @@ private fun About(inbox: Mailbox, go: (String) -> Unit, back: () -> Unit, alert:
         BellLogo(116.dp, Modifier.align(Alignment.CenterHorizontally))
         Text(UiText.appName, Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp, bottom = 6.dp),
             style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Text(device.version, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 24.dp),
+        Text(device.aboutVersion, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 24.dp),
             style = MaterialTheme.typography.bodyMedium, color = palette.onSurfaceVariant)
         val latest = updates.available
         entry(

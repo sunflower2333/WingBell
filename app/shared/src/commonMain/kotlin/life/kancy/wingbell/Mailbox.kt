@@ -11,6 +11,7 @@ interface Device {
     val apkArch: String? get() = null
     val glass: Boolean
     val version: String
+    val aboutVersion: String get() = version
     fun loadAccount(): String?
     fun saveAccount(value: String)
     fun loadMail(id: String): String?

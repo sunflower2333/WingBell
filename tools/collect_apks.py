@@ -4,14 +4,19 @@ import json
 import shutil
 import zipfile
 
+from version import current
+
 app = Path(__file__).resolve().parents[1] / "app"
 source = app / "androidApp/build/outputs/apk/release"
 dest = app / "out"
 dest.mkdir(exist_ok=True)
 names = {"arm64-v8a": "arm64", "x86_64": "x86-64", None: "generic"}
 metadata = json.loads((source / "output-metadata.json").read_text(encoding="utf-8"))
+version, build = current()
 found = set()
 for item in metadata["elements"]:
+    if (item["versionName"], item["versionCode"]) != (version, build):
+        raise ValueError(f"Expected {version} (build {build}) in {item['outputFile']}")
     abi = next((v["value"] for v in item["filters"] if v["filterType"] == "ABI"), None)
     if abi not in names or abi in found:
         raise ValueError(f"Unexpected ABI {abi}")
