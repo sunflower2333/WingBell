@@ -1,7 +1,0 @@
--keep class com.xiaomi.** { *; }
--keep class com.heytap.** { *; }
--keep class com.hihonor.** { *; }
--keep class com.vivo.push.** { *; }
--keep class com.huawei.hms.** { *; }
--keep class com.skyza.** { *; }
--keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*

@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"(?:0|[1-9][0-9]*)"
 SEMVER = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
-APP = ROOT / "app/pubspec.yaml"
+APP = ROOT / "app/version.yaml"
 SERVER = ROOT / "server/internal/update/release.go"
 SCHEMA = ROOT / "api/openapi.yaml"
 
@@ -16,7 +16,7 @@ SCHEMA = ROOT / "api/openapi.yaml"
 def current():
     match = re.search(rf"^version: ({SEMVER})\+([1-9][0-9]*)$", APP.read_text(), re.M)
     if not match:
-        raise ValueError("Expected version: major.minor.patch+build in app/pubspec.yaml")
+        raise ValueError("Expected version: major.minor.patch+build in app/version.yaml")
     return match.group(1), int(match.group(2))
 
 
@@ -68,7 +68,7 @@ def plan(published):
     release = newer(version, published)
     paths = changed()
     both = release or any(p in ("tools/version.py", ".github/workflows/publish.yml",
-                                "app/pubspec.yaml") for p in paths)
+                                "app/version.yaml") for p in paths)
     app = both or any(p.startswith(("app/", ".github/workflows/app.yml")) for p in paths)
     server = both or any(p.startswith(("server/", "api/", ".github/workflows/mcp.yml"))
                          for p in paths)

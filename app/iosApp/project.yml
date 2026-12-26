@@ -1,0 +1,45 @@
+name: WingBell
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  WingBell:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+      - Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: life.kancy.wingbell
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: 5.0
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        OTHER_LDFLAGS: "$(inherited) -lc++ -lsqlite3 -framework Metal -framework CoreText"
+        MARKETING_VERSION: "0.1.5"
+        CURRENT_PROJECT_VERSION: "7"
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: 羽铃
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans]
+        UIBackgroundModes: [remote-notification]
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        WingBellRevision: "$(WINGBELL_REVISION)"
+        NSCameraUsageDescription: 扫描羽铃配对二维码
+        NSPhotoLibraryUsageDescription: 从相册读取配对码或群头像
+        CADisableMinimumFrameDurationOnPhone: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    dependencies:
+      - framework: ../shared/build/bin/iosArm64/releaseFramework/WingBellKit.framework
+        embed: false
+        link: true
+schemes:
+  WingBell:
+    build:
+      targets:
+        WingBell: all

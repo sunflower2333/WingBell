@@ -1,0 +1,40 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <queries><intent><action android:name="com.hihonor.push.action.BIND_PUSH_SERVICE"/></intent></queries>
+    <application>
+        <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_wingbell"/>
+        <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="wingbell_normal"/>
+        <meta-data android:name="com.huawei.hms.client.appid" android:value="appid=${HUAWEI_APP_ID}"/>
+        <meta-data android:name="com.hihonor.push.app_id" android:value="${HONOR_APP_ID}" tools:replace="android:value"/>
+        <meta-data android:name="app_id" android:value="${VIVO_APP_ID}" tools:replace="android:value"/>
+        <meta-data android:name="api_key" android:value="${VIVO_APP_KEY}" tools:replace="android:value"/>
+        <service android:name=".FirebaseReceiver" android:exported="false">
+            <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT"/></intent-filter>
+        </service>
+        <service android:name=".HuaweiReceiver" android:exported="false">
+            <intent-filter><action android:name="com.huawei.push.action.MESSAGING_EVENT"/></intent-filter>
+        </service>
+        <service android:name=".HonorReceiver" android:exported="false">
+            <intent-filter><action android:name="com.hihonor.push.action.MESSAGING_EVENT"/></intent-filter>
+        </service>
+        <service android:name=".OppoReceiver" android:exported="true" android:permission="com.heytap.mcs.permission.SEND_PUSH_MESSAGE">
+            <intent-filter>
+                <action android:name="com.heytap.mcs.action.RECEIVE_MCS_MESSAGE"/>
+                <action android:name="com.heytap.msp.push.RECEIVE_MCS_MESSAGE"/>
+            </intent-filter>
+        </service>
+        <service android:name=".ColorReceiver" android:exported="true" android:permission="com.coloros.mcs.permission.SEND_MCS_MESSAGE">
+            <intent-filter><action android:name="com.coloros.mcs.action.RECEIVE_MCS_MESSAGE"/></intent-filter>
+        </service>
+        <receiver android:name=".VivoReceiver" android:exported="false">
+            <intent-filter><action android:name="com.vivo.pushclient.action.RECEIVE"/></intent-filter>
+        </receiver>
+        <service android:name="com.vivo.push.sdk.service.CommandClientService" android:exported="true" android:permission="com.push.permission.UPSTAGESERVICE"/>
+        <receiver android:name=".XiaomiReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.xiaomi.mipush.RECEIVE_MESSAGE"/>
+                <action android:name="com.xiaomi.mipush.MESSAGE_ARRIVED"/>
+                <action android:name="com.xiaomi.mipush.ERROR"/>
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

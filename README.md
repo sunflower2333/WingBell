@@ -16,7 +16,7 @@
   <a href="https://github.com/sunflower2333/WingBell/actions/workflows/publish.yml"><img alt="构建状态" src="https://img.shields.io/github/actions/workflow/status/sunflower2333/WingBell/publish.yml?branch=main&amp;logo=githubactions&amp;logoColor=white&amp;label=build" /></a>
   <a href="https://github.com/sunflower2333/WingBell/releases"><img alt="累计下载量" src="https://img.shields.io/github/downloads/sunflower2333/WingBell/total?label=downloads&amp;color=3873b9" /></a>
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-8754ad?logo=opensourceinitiative&amp;logoColor=white" /></a>
-  <a href="app/"><img alt="Flutter 客户端" src="https://img.shields.io/badge/Flutter-1769aa?logo=flutter&amp;logoColor=white" /></a>
+  <a href="app/"><img alt="Kotlin 客户端" src="https://img.shields.io/badge/Kotlin-7155db?logo=kotlin&amp;logoColor=white" /></a>
   <a href="server/"><img alt="Go 服务端" src="https://img.shields.io/badge/Go-087f9d?logo=go&amp;logoColor=white" /></a>
   <a href="server/OPERATIONS.md#docker-compose"><img alt="Docker 部署" src="https://img.shields.io/badge/Docker-2463b6?logo=docker&amp;logoColor=white" /></a>
 </p>

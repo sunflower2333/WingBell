@@ -2,7 +2,7 @@ name: Build MCP and server
 on:
   push:
     branches-ignore: [main]
-    paths: ['app/pubspec.yaml', 'tools/version.py', 'server/**', 'api/**', '.github/workflows/mcp.yml']
+    paths: ['app/version.yaml', 'tools/version.py', 'server/**', 'api/**', '.github/workflows/mcp.yml']
   workflow_dispatch:
   workflow_call:
 permissions:
