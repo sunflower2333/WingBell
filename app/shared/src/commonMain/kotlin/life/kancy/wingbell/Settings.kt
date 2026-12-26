@@ -2,6 +2,11 @@
 package life.kancy.wingbell
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -28,21 +33,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 
-internal fun String.segment()=encodeURLPathPart()
+internal fun String.segment() = encodeURLPathPart()
+
 @Composable
-private fun SettingsGroup(label: String, content: @Composable ColumnScope.() -> Unit) {
-    Text(label, Modifier.padding(start = 16.dp, bottom = 8.dp), color = palette.primary,
+internal fun Modifier.settingsCard(): Modifier =
+    fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(cardColor)
+
+@Composable
+internal fun <T> SettingsRows(
+    items: List<T>, modifier: Modifier = Modifier, dividerStart: Dp = 16.dp, content: @Composable (T) -> Unit
+) {
+    if (items.isEmpty()) return
+    Column(modifier.settingsCard()) {
+        items.forEachIndexed { index, item ->
+            if (index > 0) HorizontalDivider(
+                Modifier.padding(start = dividerStart, end = 16.dp), color = palette.outlineVariant.copy(alpha = .5f)
+            )
+            content(item)
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(section: SettingsSection) {
+    Text(section.title, Modifier.padding(start = 16.dp, bottom = 8.dp), color = palette.primary,
         style = MaterialTheme.typography.labelLarge)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(cardColor)) { content() }
+    SettingsRows(section.rows, dividerStart = 56.dp) { it() }
     Spacer(Modifier.height(20.dp))
 }
 
 @Composable
 private fun Setting(
-    icon: ImageVector, label: String, detail: String = "", divider: Boolean = false,
+    icon: ImageVector, label: String, detail: String = "",
     arrow: ImageVector? = Glyph.ChevronRight, selectable: Boolean = false, extra: (@Composable () -> Unit)? = null, action: (() -> Unit)? = null
 ) {
-    if (divider) HorizontalDivider(Modifier.padding(start = 56.dp, end = 16.dp), color = palette.outlineVariant.copy(alpha = .5f))
     Row(Modifier.fillMaxWidth().then(if (action == null) Modifier else Modifier.clickable(onClick = action))
         .heightIn(min = if (detail.isBlank()) 56.dp else 72.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -59,8 +83,7 @@ private fun Setting(
     }
 }
 
-// Register only rows available to this account and platform. Filter before drawing
-// section headers and dividers so results keep their normal actions and styling.
+// Filter before grouping so empty sections never leave a header behind.
 private class SettingsSection(val title: String, private val query: String) {
     val rows = mutableListOf<@Composable () -> Unit>()
     private val showAll = query.isEmpty() || title.contains(query, ignoreCase = true)
@@ -72,8 +95,7 @@ private class SettingsSection(val title: String, private val query: String) {
     ) {
         if (!showAll && !label.contains(query, ignoreCase = true) && !detail.contains(query, ignoreCase = true) &&
             !keywords.contains(query, ignoreCase = true)) return
-        val divider = rows.isNotEmpty()
-        rows.add { Setting(icon, label, detail, divider, arrow, selectable, extra, action) }
+        rows.add { Setting(icon, label, detail, arrow, selectable, extra, action) }
     }
 }
 
@@ -85,7 +107,6 @@ internal fun SettingsList(
     val scope = rememberCoroutineScope()
     val device = inbox.device
     var confirm by remember { mutableStateOf(false) }
-    var choosingLanguage by remember { mutableStateOf(false) }
     var localOnly by remember { mutableStateOf(false) }
     val searching = search.active == SearchTarget.Settings
     var query by remember(searching, AppLanguage.current) { mutableStateOf("") }
@@ -156,7 +177,7 @@ internal fun SettingsList(
         val language = AppLanguage.selection?.displayName
             ?: (UiText.systemLanguage + " · " + AppLanguage.current.displayName)
         item(Glyph.Language, UiText.language, language, keywords = AppLanguage.entries.joinToString(" ") { it.displayName }) {
-            choosingLanguage = true
+            navigate("language")
         }
         item(Glyph.InfoOutlineRounded, UiText.about,
             keywords = "${UiText.checkUpdates} ${UiText.project} ${UiText.licenses} ${device.version}", extra = {
@@ -188,14 +209,13 @@ internal fun SettingsList(
                     .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = top + 12.dp, bottom = bottom)) {
                     visible.forEach { section ->
                         key(section.title) {
-                            SettingsGroup(section.title) { section.rows.forEach { it() } }
+                            SettingsGroup(section)
                         }
                     }
                 }
             }
         }
     }
-    if (choosingLanguage) LanguageDialog(device) { choosingLanguage = false }
     if (confirm) Confirm(UiText.unpairTitle, UiText.unpairDetails, UiText.unpair, { confirm = false }) {
         confirm = false
         scope.launch {
@@ -230,13 +250,22 @@ internal fun Confirm(
         dismissButton = { TextButton(close) { Text(UiText.cancel) } })
 }
 
+@Composable
+internal fun SettingsOverlay(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(visible, enter = slideInHorizontally { it / 3 } + fadeIn(),
+        exit = slideOutHorizontally { it / 3 } + fadeOut()) {
+        Surface(Modifier.fillMaxSize(), color = pageColor, content = content)
+    }
+}
+
 /** Shared frame for secondary pages: header, centered column and system insets. */
 @Composable
 internal fun Page(
     title: String, back: (() -> Unit)?, refresh: (() -> Unit)? = null,
-    maxWidth: Dp = 680.dp, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit
+    maxWidth: Dp = 680.dp, scroll: ScrollState = rememberScrollState(), background: Color = palette.surface,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(palette.surface)) {
+    Column(Modifier.fillMaxSize().background(background)) {
         PageBar(title, back, refresh?.let { { IconButton(it) { Icon(Icons.Default.Refresh, UiText.refresh) } } })
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = maxWidth).fillMaxSize().verticalScroll(scroll).navigationBarsPadding()
@@ -249,6 +278,7 @@ internal fun Page(
 internal fun SettingsPage(route: String, inbox: Mailbox, s: Snapshot, go: (String) -> Unit, back: () -> Unit, alert: (String) -> Unit) {
     when {
         route == "pair" -> PairForm(inbox, s, back)
+        route == "language" -> LanguagePage(inbox.device, back)
         route == "about" -> About(inbox, go, back, alert)
         route == "licenses" -> Licenses(back)
         route.startsWith("history/") -> {
@@ -355,7 +385,7 @@ private fun PairForm(inbox: Mailbox, s: Snapshot, back: () -> Unit) {
     var error by remember(AppLanguage.current) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var choosingLanguage by remember { mutableStateOf(false) }
-    if (choosingLanguage) LanguageDialog(inbox.device) { choosingLanguage = false }
+    val focus = LocalFocusManager.current
     var replacing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val firstRun = remember { s.account == null && inbox.device.preference("setup") == null }
@@ -403,7 +433,7 @@ private fun PairForm(inbox: Mailbox, s: Snapshot, back: () -> Unit) {
     Column(Modifier.fillMaxSize().background(palette.surface)) {
         PageBar(if (firstRun) UiText.pair else UiText.connect, if (firstRun) null else ({ if (!busy) back() }),
             if (firstRun) ({
-                TextButton({ choosingLanguage = true }, enabled = !busy) {
+                TextButton({ focus.clearFocus(); choosingLanguage = true }, enabled = !busy) {
                     Icon(Glyph.Language, UiText.language, Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(AppLanguage.current.displayName)
@@ -446,6 +476,12 @@ private fun PairForm(inbox: Mailbox, s: Snapshot, back: () -> Unit) {
                 Text(UiText.verifyAddress, Modifier.padding(top = 6.dp),
                     style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
             }
+        }
+    }
+    if (firstRun) {
+        BackHandler(choosingLanguage) { choosingLanguage = false }
+        SettingsOverlay(choosingLanguage) {
+            LanguagePage(inbox.device) { choosingLanguage = false }
         }
     }
 }

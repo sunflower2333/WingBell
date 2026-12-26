@@ -395,11 +395,8 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
         // Keep the inbox mounted below so its tab, scroll positions and drafts survive.
         var shown by remember { mutableStateOf(route) }
         if (route.isNotEmpty()) shown = route
-        AnimatedVisibility(route.isNotEmpty(), enter = slideInHorizontally { it / 3 } + fadeIn(),
-            exit = slideOutHorizontally { it / 3 } + fadeOut()) {
-            Surface(Modifier.fillMaxSize(), color = pageColor) {
-                SettingsPage(shown,inbox,snapshot,{route=it},::back,alert)
-            }
+        SettingsOverlay(route.isNotEmpty()) {
+            SettingsPage(shown, inbox, snapshot, { route = it }, ::back, alert)
         }
         }
         SnackbarHost(notice,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=92.dp).widthIn(max=440.dp))

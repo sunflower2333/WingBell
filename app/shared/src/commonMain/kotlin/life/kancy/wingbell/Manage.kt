@@ -29,9 +29,9 @@ import kotlin.time.TimeSource
 private suspend fun Mailbox.list(path: String) = call("GET", path).jsonArray.map { it.jsonObject }
 
 @Composable
-private fun Card(onClick: (() -> Unit)? = null, content: @Composable RowScope.() -> Unit) {
+private fun ManagementRow(onClick: (() -> Unit)? = null, content: @Composable RowScope.() -> Unit) {
     Row(
-        Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surfaceContainerHighest)
+        Modifier.fillMaxWidth()
             .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
             .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically, content = content
@@ -89,7 +89,7 @@ internal fun KeyManager(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (S
         } finally { busy = false }
     }
     LaunchedEffect(Unit) { load() }
-    Page(UiText.keys, back, refresh = if (s.linked) ({ if (!busy) scope.launch { load() } }) else null) {
+    Page(UiText.keys, back, background = pageColor, refresh = if (s.linked) ({ if (!busy) scope.launch { load() } }) else null) {
         if (!s.linked) return@Page Notice(UiText.deviceExpired)
         Text(UiText.keysHint,
             style = MaterialTheme.typography.bodyMedium, lineHeight = 21.sp, color = palette.onSurfaceVariant)
@@ -99,8 +99,8 @@ internal fun KeyManager(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (S
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
         Failure(error)
         if (keys?.isEmpty() == true) Notice(UiText.noKeys)
-        keys.orEmpty().forEach { key ->
-            Card {
+        SettingsRows(keys.orEmpty(), dividerStart = 56.dp) { key ->
+            ManagementRow {
                 Icon(Glyph.KeyRounded, null, tint = palette.primary)
                 Column(Modifier.weight(1f).padding(start = 16.dp)) {
                     Text(key.str("name"), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
@@ -155,7 +155,7 @@ internal fun KeyManager(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (S
 }
 
 @Composable
-internal fun MyDevices(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (String) -> Unit) = Page(UiText.myDevices, back) {
+internal fun MyDevices(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (String) -> Unit) = Page(UiText.myDevices, back, background = pageColor) {
     if (!s.linked) Notice(UiText.localExpired) else DevicePanel(inbox, null, 0, alert)
 }
 
@@ -210,11 +210,11 @@ private fun DevicePanel(
     }
     if (busy && devices == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     Failure(error)
-    devices.orEmpty().forEach { device ->
+    SettingsRows(devices.orEmpty()) { device ->
         val id = device.str("id")
         val current = id == owner
         val created = device.num("created_at")
-        Card {
+        ManagementRow {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(notes[id] ?: id, Modifier.weight(1f, false), fontFamily = if (id in notes) null else FontFamily.Monospace)
@@ -225,7 +225,7 @@ private fun DevicePanel(
                     style = MaterialTheme.typography.bodyMedium, color = palette.onSurfaceVariant)
             }
             Box {
-                var menu by remember { mutableStateOf(false) }
+                var menu by remember(id) { mutableStateOf(false) }
                 IconButton({ menu = true }, enabled = !busy) { Icon(Icons.Default.MoreVert, UiText.manageDevice(id)) }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(UiText.editNote) }, { menu = false; renaming = id })
@@ -235,7 +235,7 @@ private fun DevicePanel(
             }
         }
     }
-    if (user == null && devices != null) Text(UiText.unpairHint, style = MaterialTheme.typography.bodySmall)
+    if (user == null && devices != null) Text(UiText.unpairHint, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall)
 
     renaming?.let { id ->
         NameDialog(UiText.deviceNote, UiText.note, UiText.localNote, 24, UiText.save, notes[id].orEmpty(), true, { renaming = null }) { name ->
@@ -296,19 +296,16 @@ internal fun UserManager(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (
         UserDetail(inbox, s, user, { opened = null }, alert)
         return
     }
-    Page(UiText.users, back, refresh = { if (!busy) scope.launch { load() } }) {
+    Page(UiText.users, back, background = pageColor, refresh = { if (!busy) scope.launch { load() } }) {
         if (!s.admin) return@Page Notice(UiText.adminExpired)
-        WideButton(Icons.Default.Person, UiText.createUser, !busy) { creating = true }
+        WideButton(Icons.Default.Add, UiText.createUser, !busy) { creating = true }
         Spacer(Modifier.height(18.dp))
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 10.dp))
         Failure(error)
         if (users?.isEmpty() == true) Notice(UiText.noUsers)
-        users.orEmpty().forEach { user ->
-            Card({ if (!busy) opened = user }) {
-                Box(Modifier.size(40.dp).background(palette.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Person, null, tint = palette.onPrimaryContainer)
-                }
-                Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+        SettingsRows(users.orEmpty()) { user ->
+            ManagementRow({ if (!busy) opened = user }) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
                     Text(user.str("name"), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                     Text(UiText.userCounts(user.num("devices"), user.num("codes")),
                         style = MaterialTheme.typography.bodyMedium, color = palette.onSurfaceVariant)
@@ -382,7 +379,7 @@ private fun UserDetail(inbox: Mailbox, s: Snapshot, user: Row, back: () -> Unit,
             if (codes?.isNotEmpty() == true) load(silent = true)
         }
     }
-    Page(name, back, refresh = { scope.launch { load() } }, scroll = scroll) {
+    Page(name, back, background = pageColor, refresh = { scope.launch { load() } }, scroll = scroll) {
         if (!s.admin) return@Page Notice(UiText.adminExpired)
         if (codes == null && busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Failure(error)
@@ -460,7 +457,7 @@ private fun PairingCard(inbox: Mailbox, name: String, grant: Row, alert: (String
             TextButton({ clipboard.setText(AnnotatedString(code)); alert(UiText.codeCopied) }) { Text(UiText.copyCode) }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surfaceContainerHighest).padding(18.dp)) {
+    BoxWithConstraints(Modifier.settingsCard().padding(18.dp)) {
         if (maxWidth >= 540.dp) Row(verticalAlignment = Alignment.CenterVertically) {
             qr()
             Spacer(Modifier.width(20.dp))
@@ -544,8 +541,8 @@ internal fun ServerUpdate(inbox: Mailbox, back: () -> Unit) {
         "restarting", "idle" -> UiText.waitingForServer
         else -> UiText.checkingGitHub
     }
-    Page(UiText.serverUpdate, back, maxWidth = 560.dp) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surfaceContainerHighest).padding(24.dp)) {
+    Page(UiText.serverUpdate, back, maxWidth = 560.dp, background = pageColor) {
+        Column(Modifier.settingsCard().padding(24.dp)) {
             Icon(if (updated) Icons.Default.CheckCircle else Glyph.DnsOutlined, null, Modifier.size(34.dp), tint = palette.primary)
             Text(UiText.serverName, Modifier.padding(top = 18.dp, bottom = 10.dp), style = MaterialTheme.typography.titleLarge)
             Text(UiText.currentVersion(info.str("current").ifEmpty { "—" }, info.str("arch")))

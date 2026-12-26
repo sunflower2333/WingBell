@@ -1,10 +1,13 @@
 @file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 package life.kancy.wingbell
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -95,14 +98,14 @@ class ScreensTest {
         "GET /v1/messages" to """{"messages":[]}""", "POST /v1/ack" to "{}", "POST /v1/reply" to "{}",
         "GET /v1/keys" to """[{"id":"0123456789abcdef","name":"工作电脑","created":$now},{"id":"00000000legacy00","name":"默认","legacy":true},{"id":"0123456700000000","name":"旧手机","created":$now,"device":"${"9".repeat(16)}","device_removed":true}]""",
         "GET /v1/me/devices" to """[{"id":"${"a".repeat(16)}","created_at":$now},{"id":"${"d".repeat(16)}","created_at":0,"keys":2}]""",
-        "GET /v1/admin/users" to """[{"id":"u1","name":"小林","devices":1,"codes":1}]""",
+        "GET /v1/admin/users" to """[{"id":"u1","name":"小林","devices":1,"codes":1},{"id":"u2","name":"小周","devices":2,"codes":0}]""",
         "GET /v1/admin/users/u1/codes" to """[{"id":"c1","code":"${"e".repeat(32)}","expires":${now + 3600}}]""",
         "GET /v1/admin/users/u1/devices" to """[{"id":"${"f".repeat(16)}","created_at":$now}]""",
         "GET /v1/admin/update" to """{"state":"available","current":"v0.1.4","latest":"v0.1.5","arch":"amd64"}"""
     )
 
     private inner class Ui(paired: Boolean = true, dark: Boolean? = null, val width: Int = 400, val height: Int = 860,
-                           route: String? = null, initialMail: Mail = mail) {
+                           route: String? = null, initialMail: Mail = mail, setupComplete: Boolean = false) {
         val gateway = ScriptedGateway(answers)
         // Compose is not thread-safe, so everything runs between frames on the test thread, as on a device.
         private val work = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
@@ -114,15 +117,16 @@ class ScreensTest {
         private var clock = 0L
         val scene = ImageComposeScene(width * 2, height * 2, Density(2f), dispatcher).also {
             runBlocking { inbox.restore() }
+            if (setupComplete) inbox.device.setPreference("setup", "yes")
             it.setContent {
                 if (route == null) WingBell(inbox, when (dark) {
                     true -> darkColorScheme()
                     false -> lightColorScheme()
                     null -> null
                 })
-                else if (route == "settings") androidx.compose.material3.Surface {
-                    SettingsList(inbox, inbox.current, {}, {})
-                } else androidx.compose.material3.Surface { SettingsPage(route, inbox, inbox.current, {}, {}, {}) }
+                else MaterialTheme(colorScheme = if (dark == true) darkColorScheme() else lightColorScheme()) {
+                    Surface { SettingsPage(route, inbox, inbox.current, {}, {}, {}) }
+                }
             }
         }
         private fun settle(frames: Int = 20): org.jetbrains.skia.Image {
@@ -183,12 +187,16 @@ class ScreensTest {
                 assertNull(inbox.device.preference("language"))
                 tap(268, 28)
                 shot("languages")
-                tap(188, 505)
+                tap(28, 28)
+                assertNull(inbox.device.preference("language"))
+                assertNull(inbox.device.preference("setup"))
+                tap(268, 28)
+                tap(188, 267)
                 assertEquals("zh-Hant", inbox.device.preference("language"))
                 assertEquals("配對裝置", UiText.pair)
                 shot("pair-hant")
                 tap(268, 28)
-                tap(188, 445)
+                tap(188, 210)
                 assertEquals("zh-Hans", inbox.device.preference("language"))
                 assertEquals("配对设备", UiText.pair)
                 shot("pair-hans")
@@ -198,19 +206,44 @@ class ScreensTest {
             }
         }
     }
+    @Test fun languagePageKeepsPairingDraftUntilSubmit() {
+        Ui(paired = false).run {
+            try {
+                val code = "0123456789abcdef".repeat(2)
+                tap(160, 500)
+                type("https://push.example.com/")
+                tap(160, 570)
+                type(code)
+                tap(268, 28)
+                tap(188, 210)
+                assertEquals("zh-Hans", inbox.device.preference("language"))
+                assertNull(inbox.device.preference("setup"))
+                assertTrue(gateway.calls.isEmpty())
+                // A request can only reach the simulated gateway if both fields survived.
+                tap(180, 650)
+                val request = gateway.calls.single { it.first == "POST /v1/pair" }
+                assertEquals(code, request.second?.str("code"))
+            } finally {
+                close()
+                AppLanguage.restore(MemoryDevice(null, Mail()), "en")
+            }
+        }
+    }
+
     @Test fun settingsCanRestoreSystemLanguage() {
-        Ui(paired = false, route = "settings").run {
+        Ui(paired = false, dark = false, setupComplete = true).run {
             try {
                 AppLanguage.restore(inbox.device, "zh-TW")
+                tap(260, 818)
                 shot("settings-hant")
                 tap(180, 270)
                 shot("settings-picker")
-                tap(180, 389)
+                tap(180, 153)
                 assertEquals("en", inbox.device.preference("language"))
                 assertEquals("Settings", UiText.settings)
                 shot("settings-en")
                 tap(180, 270)
-                tap(180, 330)
+                tap(180, 96)
                 assertNull(AppLanguage.selection)
                 assertEquals("設定", UiText.settings)
                 shot("settings-system")
@@ -421,17 +454,50 @@ class ScreensTest {
     @Test fun wideSettings() { Ui(width = 1100, height = 1300).run { tap(247, 1258); shot("wide-settings"); close() } }
     @Test fun management() {
         for (route in listOf("about", "keys", "devices", "users", "update", "licenses", "history/" + "c".repeat(16))) Ui(route = route).run {
-            shot("page-" + route.substringBefore('/'))
-            if (route == "users") { tap(200, 160); shot("page-user") }
-            close()
+            try {
+                shot("page-" + route.substringBefore('/'))
+                if (route == "users") {
+                    tap(200, 160)
+                    shot("page-user")
+                    assertTrue(gateway.calls.any { it.first == "GET /v1/admin/users/u1/devices" })
+                }
+            } finally {
+                close()
+            }
+        }
+    }
+    @Test fun settingsPagesGroupRowsOnOneThemedSurface() {
+        for (dark in listOf(false, true)) {
+            val theme = if (dark) "dark" else "light"
+            val scheme = if (dark) darkColorScheme() else lightColorScheme()
+            val background = (if (dark) scheme.surface else scheme.surfaceContainerLow).toArgb()
+            val surface = (if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest).toArgb()
+            for (route in listOf("language", "devices", "users", "keys", "update")) {
+                val ui = Ui(route = route, dark = dark)
+                try {
+                    AppLanguage.restore(ui.inbox.device, "zh-CN")
+                    ui.shot("$route-$theme") { bitmap ->
+                        assertEquals(background, bitmap.getColor(10, 200), "Wrong $route background in $theme mode")
+                        // Sample the side margins outside the inset dividers and row content.
+                        val band = (136..960).filter { y ->
+                            bitmap.getColor(56, y) == surface && bitmap.getColor(744, y) == surface
+                        }
+                        assertTrue(band.isNotEmpty(), "Missing $route card in $theme mode")
+                        assertEquals(band.last() - band.first() + 1, band.size, "Gap in $route group in $theme mode")
+                    }
+                } finally {
+                    ui.close()
+                    AppLanguage.restore(MemoryDevice(null, Mail()), "en")
+                }
+            }
         }
     }
     @Test fun removeDeviceDialog() {
         val ui = Ui(route = "devices")
         try {
             ui.shot("device-list")
-            ui.tap(350, 228); ui.shot("device-menu")
-            ui.tap(320, 332); ui.shot("device-remove")
+            ui.tap(350, 219); ui.shot("device-menu")
+            ui.tap(320, 323); ui.shot("device-remove")
         } finally {
             ui.close()
         }

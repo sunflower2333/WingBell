@@ -1,19 +1,14 @@
 package life.kancy.wingbell
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
@@ -56,34 +51,23 @@ enum class AppLanguage(val tag: String, val displayName: String) {
 }
 
 @Composable
-internal fun LanguageDialog(device: Device, close: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(UiText.chooseLanguage) },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // Native names keep the language picker usable even after an accidental switch.
-                (listOf(null) + AppLanguage.entries).forEach { option ->
-                    val selected = option == AppLanguage.selection
-                    val tint = if (selected) palette.onSecondaryContainer else palette.onSurface
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                            .background(if (selected) palette.secondaryContainer else palette.surfaceContainer)
-                            .selectable(selected, role = Role.RadioButton) {
-                                AppLanguage.choose(device, option)
-                                close()
-                            }
-                            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(option?.displayName ?: UiText.systemLanguage, Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyLarge, color = tint)
-                        if (selected) Icon(Icons.Default.Check, null, tint = tint)
-                    }
-                }
+internal fun LanguagePage(device: Device, back: () -> Unit) {
+    Page(UiText.chooseLanguage, back, background = pageColor) {
+        SettingsRows(listOf(null) + AppLanguage.entries, Modifier.selectableGroup()) { option ->
+            val selected = option == AppLanguage.selection
+            Row(
+                Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
+                    if (!selected) AppLanguage.choose(device, option)
+                    back()
+                }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Keep native names readable even after an accidental switch.
+                Text(option?.displayName ?: UiText.systemLanguage, Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (selected) palette.primary else palette.onSurface)
+                if (selected) Icon(Icons.Default.Check, null, tint = palette.primary)
             }
-        },
-        confirmButton = { TextButton(close) { Text(UiText.cancel) } }
-    )
+        }
+    }
 }
