@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NUMBER = r"(?:0|[1-9][0-9]*)"
 SEMVER = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 APP = ROOT / "app/version.yaml"
+IOS = ROOT / "app/iosApp/project.yml"
 SERVER = ROOT / "server/internal/update/release.go"
 SCHEMA = ROOT / "api/openapi.yaml"
 
@@ -30,20 +31,25 @@ def bump(version):
     old, build = current()
     if not re.fullmatch(SEMVER, version) or numbers(version) <= numbers(old):
         raise ValueError(f"Expected a stable version above {old}")
-    changes = {
-        APP: (rf"^version: {SEMVER}\+[0-9]+$", f"version: {version}+{build + 1}"),
-        SERVER: (rf'^var Version = "v{SEMVER}"$', f'var Version = "v{version}"'),
-        SCHEMA: (rf"^  version: {SEMVER}$", f"  version: {version}"),
-    }
+    build += 1
+    changes = [
+        (APP, rf"^version: {SEMVER}\+[0-9]+$", f"version: {version}+{build}"),
+        (IOS, rf'^( +)MARKETING_VERSION: "{SEMVER}"$', rf'\g<1>MARKETING_VERSION: "{version}"'),
+        (IOS, r'^( +)CURRENT_PROJECT_VERSION: "[0-9]+"$', rf'\g<1>CURRENT_PROJECT_VERSION: "{build}"'),
+        (SERVER, rf'^var Version = "v{SEMVER}"$', f'var Version = "v{version}"'),
+        (SCHEMA, rf"^  version: {SEMVER}$", f"  version: {version}"),
+    ]
     updates = {}
-    for path, (pattern, replacement) in changes.items():
-        content, count = re.subn(pattern, replacement, path.read_text(encoding="utf-8"), flags=re.M)
+    for path, pattern, replacement in changes:
+        if path not in updates:
+            updates[path] = path.read_text(encoding="utf-8")
+        content, count = re.subn(pattern, replacement, updates[path], flags=re.M)
         if count != 1:
-            raise ValueError(f"Expected one version in {path}")
+            raise ValueError(f"Expected one match for {pattern} in {path}")
         updates[path] = content
     for path, content in updates.items():
         path.write_text(content, encoding="utf-8", newline="\n")
-    print(f"{old} -> {version} (build {build + 1})")
+    print(f"{old} -> {version} (build {build})")
 
 
 def newer(version, published):

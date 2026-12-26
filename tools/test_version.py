@@ -20,14 +20,17 @@ class VersionTests(unittest.TestCase):
     def test_increment_and_normalize(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch.multiple(version, APP=root / "app", SERVER=root / "server",
+            with patch.multiple(version, APP=root / "app", IOS=root / "project.yml", SERVER=root / "server",
                                 SCHEMA=root / "schema"):
                 version.APP.write_text("version: 0.1.1+3\n")
+                version.IOS.write_text('  MARKETING_VERSION: "0.1.1"\n  CURRENT_PROJECT_VERSION: "2"\n')
                 version.SERVER.write_text('var Version = "v0.1.1"\n')
                 version.SCHEMA.write_text("  version: 0.1.1\n")
                 with redirect_stdout(io.StringIO()):
                     version.bump("0.2")
                 self.assertEqual(version.current(), ("0.2.0", 4))
+                self.assertEqual(version.IOS.read_text(),
+                                 '  MARKETING_VERSION: "0.2.0"\n  CURRENT_PROJECT_VERSION: "4"\n')
                 self.assertIn('"v0.2.0"', version.SERVER.read_text())
                 self.assertIn("version: 0.2.0", version.SCHEMA.read_text())
                 for bad in ["0.1.1", "0.2.0", "1.2.3-beta", "0.2.01"]:
