@@ -18,9 +18,7 @@ import (
 )
 
 const schema = `
-PRAGMA busy_timeout=5000;
 PRAGMA journal_mode=WAL;
-PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS api_keys(
  id TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT UNIQUE NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS revoked_env_keys(digest TEXT PRIMARY KEY);
@@ -105,7 +103,13 @@ END;
 `
 
 func Open(file string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", file)
+	// These settings belong to one connection. An interrupted query makes the
+	// pool replace it, so the driver must apply them to each new connection.
+	separator := "?"
+	if strings.Contains(file, "?") {
+		separator = "&"
+	}
+	db, err := sql.Open("sqlite", file+separator+"_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +123,14 @@ func Open(file string) (*sql.DB, error) {
 		return nil, err
 	}
 	if err = migrateDevices(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = removeOrphans(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = migrateMessages(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -334,6 +346,7 @@ type Receipt struct {
 type Device struct {
 	ID        string `json:"id"`
 	CreatedAt int64  `json:"created_at"`
+	Keys      int    `json:"keys,omitempty"`
 }
 type DeliveryStatus struct {
 	State             string   `json:"state"`
@@ -343,14 +356,15 @@ type DeliveryStatus struct {
 
 func (b *Bell) devices(user string) ([]Device, error) {
 	out := []Device{}
-	rows, err := b.db.Query("SELECT id,created_at FROM devices WHERE user_id=? ORDER BY created_at DESC,rowid DESC", user)
+	rows, err := b.db.Query(`SELECT id,created_at,(SELECT count(*) FROM api_keys k WHERE k.user_id=devices.user_id AND k.device=devices.id)
+ FROM devices WHERE user_id=? ORDER BY created_at DESC,rowid DESC`, user)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var d Device
-		if err = rows.Scan(&d.ID, &d.CreatedAt); err != nil {
+		if err = rows.Scan(&d.ID, &d.CreatedAt, &d.Keys); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -436,7 +450,7 @@ func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, e
 	}
 	defer tx.Rollback()
 	stamp := now()
-	res, err := tx.Exec("INSERT INTO messages(agent,nonce,spec,created,expires) VALUES(?,?,?,?,?) ON CONFLICT(agent,nonce) DO NOTHING", agent, s.Nonce, string(spec), stamp, stamp+s.TTL)
+	res, err := tx.Exec("INSERT INTO messages(agent,nonce,spec,created,expires,user_id,size) VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent,nonce) DO NOTHING", agent, s.Nonce, string(spec), stamp, stamp+s.TTL, user, len(spec))
 	if err != nil {
 		return out, err
 	}
@@ -455,6 +469,9 @@ func (b *Bell) enqueue(user, agent string, s Send, route *peerRoute) (Receipt, e
 	out.ID, err = res.LastInsertId()
 	if err != nil {
 		return out, err
+	}
+	if err = checkStorage(tx, user); err != nil {
+		return Receipt{}, err
 	}
 	var recipients []string
 	avatarChannel := s.Channel
@@ -572,7 +589,8 @@ func (b *Bell) inbox(id string, after int64) ([]Message, error) {
 	return out, rows.Err()
 }
 
-// A paired device may answer each unexpired question once. Identical network
+// A paired device may answer each unexpired question once, until the agent
+// replaces it with a newer message of the same task. Identical network
 // retries are safe. Only the agent that asked can read a device's answer.
 func (b *Bell) answer(device string, id int64, text string) (bool, error) {
 	tx, err := b.db.Begin()
@@ -583,6 +601,10 @@ func (b *Bell) answer(device string, id int64, text string) (bool, error) {
 	res, err := tx.Exec(`INSERT INTO replies(msg,device,text)
  SELECT d.msg,d.device,? FROM deliveries d JOIN messages m ON d.msg=m.id
  WHERE d.msg=? AND d.device=? AND m.expires>? AND json_extract(m.spec,'$.display')='question'
+ AND (EXISTS(SELECT 1 FROM replies r WHERE r.msg=d.msg AND r.device=d.device)
+ OR (d.state!='superseded' AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.agent=m.agent AND n.id>m.id
+ AND json_extract(n.spec,'$.task_id')=json_extract(m.spec,'$.task_id')
+ AND json_extract(n.spec,'$.channel')=json_extract(m.spec,'$.channel'))))
  ON CONFLICT(msg,device) DO UPDATE SET text=excluded.text WHERE replies.text=excluded.text`, text, id, device, now())
 	if err != nil {
 		return false, err

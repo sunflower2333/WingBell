@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,6 +18,9 @@ type keyInfo struct {
 	Name    string `json:"name"`
 	Created int64  `json:"created"`
 	Legacy  bool   `json:"legacy"`
+	Device  string `json:"device,omitempty"`
+	// The device that created this key is no longer paired.
+	Removed bool `json:"device_removed,omitempty"`
 }
 
 // A key's display name never grants access to another key's history.
@@ -25,6 +29,7 @@ type apiKey struct {
 	user    string
 	owner   string
 	limit   *rate.Limiter
+	account *rate.Limiter // Shared by all keys of one user.
 	handler http.Handler
 }
 
@@ -33,13 +38,18 @@ func (b *Bell) register(info keyInfo, digest, user string) {
 	if info.Legacy {
 		owner = info.Name
 	}
-	key := &apiKey{keyInfo: info, user: user, owner: owner, limit: rate.NewLimiter(2, 20)}
+	account := b.accounts[user]
+	if account == nil {
+		account = rate.NewLimiter(10, 100)
+		b.accounts[user] = account
+	}
+	key := &apiKey{keyInfo: info, user: user, owner: owner, limit: rate.NewLimiter(2, 20), account: account}
 	key.handler = b.mcpHandler(key, digest)
 	b.keys[digest] = key
 }
 
 func (b *Bell) loadKeys(agents map[string]string) error {
-	rows, err := b.db.Query("SELECT id,name,digest,created,user_id FROM api_keys")
+	rows, err := b.db.Query("SELECT k.id,k.name,k.digest,k.created,k.user_id,coalesce(k.device,'') FROM api_keys k JOIN users u ON u.id=k.user_id")
 	if err != nil {
 		return err
 	}
@@ -47,7 +57,7 @@ func (b *Bell) loadKeys(agents map[string]string) error {
 	for rows.Next() {
 		var info keyInfo
 		var digest, user string
-		if err := rows.Scan(&info.ID, &info.Name, &digest, &info.Created, &user); err != nil {
+		if err := rows.Scan(&info.ID, &info.Name, &digest, &info.Created, &user, &info.Device); err != nil {
 			return err
 		}
 		b.register(info, digest, user)
@@ -72,11 +82,18 @@ func (b *Bell) loadKeys(agents map[string]string) error {
 }
 
 func (b *Bell) listKeys(w http.ResponseWriter, r *http.Request, user string) {
+	devices, err := b.devices(user)
+	if err != nil {
+		fail(w, 500, "cannot list keys")
+		return
+	}
 	b.keysMu.RLock()
 	keys := make([]keyInfo, 0, len(b.keys))
 	for _, k := range b.keys {
 		if k.user == user {
-			keys = append(keys, k.keyInfo)
+			info := k.keyInfo
+			info.Removed = info.Device != "" && !slices.ContainsFunc(devices, func(d Device) bool { return d.ID == info.Device })
+			keys = append(keys, info)
 		}
 	}
 	b.keysMu.RUnlock()
@@ -89,7 +106,7 @@ func (b *Bell) listKeys(w http.ResponseWriter, r *http.Request, user string) {
 	reply(w, 200, keys)
 }
 
-func (b *Bell) createKey(w http.ResponseWriter, r *http.Request, user string) {
+func (b *Bell) createKey(w http.ResponseWriter, r *http.Request, device string) {
 	name := readName(r)
 	if name == "" {
 		fail(w, 400, "invalid name")
@@ -97,17 +114,30 @@ func (b *Bell) createKey(w http.ResponseWriter, r *http.Request, user string) {
 	}
 	secret := "wb_" + random(32)
 	digest := hash(secret)
-	info := keyInfo{ID: random(32), Name: name, Created: now()}
+	info := keyInfo{ID: random(32), Name: name, Created: now(), Device: device}
 	b.keysMu.Lock()
-	_, err := b.db.ExecContext(r.Context(), "INSERT INTO api_keys(id,name,digest,created,user_id) VALUES(?,?,?,?,?)", info.ID, name, digest, info.Created, user)
-	if err == nil {
-		b.register(info, digest, user)
+	defer b.keysMu.Unlock()
+	// The device may have been revoked while this request waited for the lock.
+	var user string
+	if b.db.QueryRowContext(r.Context(), "SELECT user_id FROM devices WHERE id=?", device).Scan(&user) != nil {
+		fail(w, 401, "unpaired device")
+		return
 	}
-	b.keysMu.Unlock()
-	if err != nil {
+	count := 0
+	for _, k := range b.keys {
+		if k.user == user {
+			count++
+		}
+	}
+	if count >= maxKeys {
+		fail(w, 409, "key limit reached, revoke an unused key first")
+		return
+	}
+	if _, err := b.db.ExecContext(r.Context(), "INSERT INTO api_keys(id,name,digest,created,user_id,device) VALUES(?,?,?,?,?,?)", info.ID, name, digest, info.Created, user, device); err != nil {
 		fail(w, 500, "could not create key")
 		return
 	}
+	b.register(info, digest, user)
 	reply(w, 201, struct {
 		keyInfo
 		Key string `json:"key"`

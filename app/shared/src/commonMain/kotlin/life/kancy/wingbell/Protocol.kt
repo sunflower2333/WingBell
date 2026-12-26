@@ -146,10 +146,8 @@ data class Mail(
             val id = msg.num("id")
             if (id <= last) continue
             val task = msg.str("task_id")
-            if (task.isNotEmpty()) list.removeAll {
-                it.str("task_id") == task && it.str("channel") == msg.str("channel") &&
-                    it.str("peer_thread") == msg.str("peer_thread")
-            }
+            // Agents may share a channel name and task ID, so match the conversation.
+            if (task.isNotEmpty()) list.removeAll { it.str("task_id") == task && it.thread() == msg.thread() }
             if (!msg.yes("from_user")) ack[id.toString()] = "received"
             list.add(0, if (msg.yes("from_user")) msg.updated("read", JsonPrimitive(true)) else msg)
             last = id

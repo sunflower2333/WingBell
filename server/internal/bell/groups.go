@@ -131,6 +131,17 @@ func (b *Bell) changeGroup(w http.ResponseWriter, r *http.Request, user string) 
 			return
 		}
 	}
+	if r.Method == http.MethodPost {
+		var count int
+		if err = tx.QueryRow("SELECT count(*) FROM peer_groups WHERE user_id=?", user).Scan(&count); err != nil {
+			fail(w, 500, "cannot change group")
+			return
+		}
+		if count >= maxGroups {
+			fail(w, 409, "group limit reached")
+			return
+		}
+	}
 	seen := map[string]bool{}
 	for _, mid := range input.Messages {
 		m, ok := resolveSession(tx, user, id, mid, active)

@@ -17,6 +17,8 @@ func migrateDevices(db *sql.DB) error {
 		{"devices", "created_at", "ALTER TABLE devices ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"},
 		{"grants", "replaces_device", "ALTER TABLE grants ADD COLUMN replaces_device TEXT REFERENCES devices(id) ON DELETE CASCADE"},
 		{"messages", "confirmed", "ALTER TABLE messages ADD COLUMN confirmed TEXT"},
+		// Not a foreign key: a key outlives its device unless revoked with it.
+		{"api_keys", "device", "ALTER TABLE api_keys ADD COLUMN device TEXT"},
 	} {
 		var exists bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
@@ -53,6 +55,7 @@ func (b *Bell) disconnect(device string) {
 			delete(b.sockets, ch)
 		}
 	}
+	delete(b.phones, device)
 }
 
 func (b *Bell) myDevices(w http.ResponseWriter, r *http.Request, current string) {
@@ -93,7 +96,16 @@ func (b *Bell) manageDevices(w http.ResponseWriter, r *http.Request, user string
 		return
 	}
 	id := r.PathValue("device")
-	result, err := b.db.ExecContext(r.Context(), "DELETE FROM devices WHERE user_id=? AND id=?", user, id)
+	withKeys := r.URL.Query().Get("revoke_keys") == "1"
+	b.keysMu.Lock()
+	defer b.keysMu.Unlock()
+	tx, err := b.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		fail(w, 500, "cannot revoke device")
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("DELETE FROM devices WHERE user_id=? AND id=?", user, id)
 	if err != nil {
 		fail(w, 500, "cannot revoke device")
 		return
@@ -101,6 +113,21 @@ func (b *Bell) manageDevices(w http.ResponseWriter, r *http.Request, user string
 	if n, _ := result.RowsAffected(); n != 1 {
 		fail(w, 404, "unknown device")
 		return
+	}
+	if withKeys {
+		_, err = tx.Exec("DELETE FROM api_keys WHERE user_id=? AND device=?", user, id)
+	}
+	if err != nil || tx.Commit() != nil {
+		fail(w, 500, "cannot revoke device")
+		return
+	}
+	if withKeys {
+		for digest, k := range b.keys {
+			if k.user == user && k.Device == id {
+				delete(b.keys, digest)
+			}
+		}
+		b.wakeReaders(user)
 	}
 	b.disconnect(id)
 	w.WriteHeader(204)

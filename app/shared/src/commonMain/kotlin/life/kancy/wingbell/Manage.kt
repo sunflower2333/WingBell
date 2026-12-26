@@ -2,6 +2,7 @@ package life.kancy.wingbell
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -13,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +106,8 @@ internal fun KeyManager(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (S
                     Text(key.str("name"), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                     Text((if (key.yes("legacy")) "环境变量" else dateTime(key.num("created"))) + " · " + key.str("id").takeLast(8),
                         style = MaterialTheme.typography.bodyMedium, color = palette.onSurfaceVariant)
+                    if (key.yes("device_removed")) Text("创建此密钥的设备已移除",
+                        style = MaterialTheme.typography.bodyMedium, color = palette.error)
                 }
                 TextButton({ revoking = key }, enabled = !busy) { Text("撤销", color = palette.error) }
             }
@@ -117,7 +121,7 @@ internal fun KeyManager(inbox: Mailbox, s: Snapshot, back: () -> Unit, alert: (S
                 secret = inbox.call("POST", "/v1/keys", buildJsonObject { put("name", name) }).jsonObject.str("key")
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                alert("未能获取密钥，请先检查列表再重试。")
+                alert(if (e is ApiError && e.status == 409) "密钥数量已达上限，请先撤销不再使用的密钥。" else "未能获取密钥，请先检查列表再重试。")
             }
             load()
         }
@@ -248,11 +252,20 @@ private fun DevicePanel(
         }
     }
     revoking?.let { id ->
+        val keys = devices?.firstOrNull { it.str("id") == id }?.num("keys") ?: 0
+        var withKeys by remember(id) { mutableStateOf(false) }
         Confirm("移除设备？", "移除 ${label(id)} 后，该设备将无法继续收信，对应的替换码也会失效。已保存的本机消息不会被远程删除。",
-            "确认移除", { revoking = null }) {
+            "确认移除", { revoking = null }, extra = if (keys == 0L) null else ({
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth().toggleable(withKeys, role = Role.Checkbox) { withKeys = it }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(withKeys, null)
+                    Text("同时撤销该设备创建的 $keys 个密钥。设备丢失或被盗时请勾选，否则这些密钥仍可使用。", Modifier.padding(start = 12.dp))
+                }
+            })) {
             revoking = null
             act {
-                inbox.call("DELETE", "$base/${id.segment()}")
+                inbox.call("DELETE", "$base/${id.segment()}" + if (withKeys) "?revoke_keys=1" else "")
                 devices = devices?.filterNot { it.str("id") == id }
                 removed(id)
             }

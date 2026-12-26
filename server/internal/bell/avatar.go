@@ -106,8 +106,14 @@ func avatarValue(preset, encoded string) (string, error) {
 }
 
 func writeAvatar(tx *sql.Tx, user, agent, channel, value string) (int64, error) {
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM conversation_avatars WHERE user_id=? AND NOT (agent=? AND channel=?)", user, agent, channel).Scan(&count); err != nil {
+		return 0, err
+	}
+	if count >= maxAvatars {
+		return 0, errors.New("account limit of conversation avatars reached")
+	}
 	if strings.HasPrefix(value, "png:") {
-		var count int
 		err := tx.QueryRow(`SELECT COUNT(*) FROM conversation_avatars
  WHERE user_id=? AND avatar LIKE 'png:%' AND NOT (agent=? AND channel=?)`, user, agent, channel).Scan(&count)
 		if err != nil {

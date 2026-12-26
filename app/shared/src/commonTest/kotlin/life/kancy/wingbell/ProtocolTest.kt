@@ -65,6 +65,12 @@ class ProtocolTest {
         assertEquals(listOf(5L,4L),result.items.map {it.num("id")})
         assertEquals(5L,result.cursor)
     }
+    @Test fun tasksOfDifferentAgentsNeverReplaceEachOther(){
+        fun task(ref:String,more:String="")=""","task_id":"deploy","avatar_ref":"$ref"$more"""
+        val group=""","peer_thread":"g""""
+        val result=Mail().merge(page(message(1,task("a")),message(2,task("b")),message(3,task("a",group)),message(4,task("a"))),100)
+        assertEquals(listOf(4L,3L,2L),result.items.map {it.num("id")})
+    }
     @Test fun importsLegacyEnvelopeWithoutLosingFields(){
         val old=Mail.parse(row("""{"cursor":4,"pending":{},"items":[{"id":4,"expires":1234,"body":"hi","custom":7}],"private":false}"""))
         val refreshed=old.merge(row("""{"messages":[],"avatars":[{"ref":"foo","revision":10,"avatar":"fox"}],"refs":{"4":"foo"}}"""),100)

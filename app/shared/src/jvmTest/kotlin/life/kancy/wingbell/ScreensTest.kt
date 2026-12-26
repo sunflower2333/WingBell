@@ -32,8 +32,10 @@ private class MemoryDevice(private val account: Account?, private val mail: Mail
 
 private class ScriptedGateway(private val answers: Map<String, String>) : Gateway {
     val calls = mutableListOf<Pair<String, Row?>>()
+    val paths = mutableListOf<String>()
     override suspend fun call(base: String, token: String, method: String, path: String, body: Row?): JsonElement {
         calls.add("$method ${path.substringBefore('?')}" to body)
+        paths.add(path)
         return Json.parseToJsonElement(answers["$method ${path.substringBefore('?')}"] ?: throw ApiError(404))
     }
     override suspend fun listen(account: Account, hint: suspend () -> Unit) { hint(); awaitCancellation() }
@@ -88,8 +90,9 @@ class ScreensTest {
     private val answers = mapOf(
         "PUT /v1/device" to """{"admin":true,"routes":["fcm"]}""",
         "GET /v1/messages" to """{"messages":[]}""", "POST /v1/ack" to "{}", "POST /v1/reply" to "{}",
-        "GET /v1/keys" to """[{"id":"0123456789abcdef","name":"工作电脑","created":$now},{"id":"00000000legacy00","name":"默认","legacy":true}]""",
-        "GET /v1/me/devices" to """[{"id":"${"a".repeat(16)}","created_at":$now},{"id":"${"d".repeat(16)}","created_at":0}]""",
+        "GET /v1/keys" to """[{"id":"0123456789abcdef","name":"工作电脑","created":$now},{"id":"00000000legacy00","name":"默认","legacy":true},{"id":"0123456700000000","name":"旧手机","created":$now,"device":"${"9".repeat(16)}","device_removed":true}]""",
+        "GET /v1/me/devices" to """[{"id":"${"a".repeat(16)}","created_at":$now},{"id":"${"d".repeat(16)}","created_at":0,"keys":2}]""",
+        "DELETE /v1/me/devices/${"d".repeat(16)}" to "{}",
         "GET /v1/admin/users" to """[{"id":"u1","name":"小林","devices":1,"codes":1}]""",
         "GET /v1/admin/users/u1/codes" to """[{"id":"c1","code":"${"e".repeat(32)}","expires":${now + 3600}}]""",
         "GET /v1/admin/users/u1/devices" to """[{"id":"${"f".repeat(16)}","created_at":$now}]""",
@@ -181,6 +184,15 @@ class ScreensTest {
             if (route == "users") { tap(200, 160); shot("page-user") }
             close()
         }
+    }
+    @Test fun removeDeviceWithKeys() {
+        val ui = Ui(route = "devices")
+        ui.settle()
+        ui.tap(350, 228); ui.shot("device-menu")
+        ui.tap(320, 332); ui.shot("device-remove")
+        ui.tap(76, 455); ui.tap(283, 542); ui.shot("device-removed")
+        assertEquals("/v1/me/devices/${"d".repeat(16)}?revoke_keys=1", ui.gateway.paths.last { "devices/" in it })
+        ui.close()
     }
     @Test fun scanner() {
         for (state in CameraState.entries) {

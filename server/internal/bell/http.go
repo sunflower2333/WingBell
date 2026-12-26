@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -30,7 +31,9 @@ type Bell struct {
 	keys                map[string]*apiKey
 	providers           map[string]Provider
 	pairing             *rate.Limiter
+	accounts            map[string]*rate.Limiter // Guarded by keysMu.
 	mu                  sync.Mutex
+	phones              map[string]*rate.Limiter
 	sockets             map[chan struct{}]subscription
 }
 
@@ -39,7 +42,8 @@ func New(db *sql.DB, agents map[string]string, providers map[string]Provider) (*
 }
 
 func NewWithAdmin(db *sql.DB, agents map[string]string, providers map[string]Provider, adminToken string) (*Bell, error) {
-	b := &Bell{db: db, keys: make(map[string]*apiKey), pairing: rate.NewLimiter(2, 12), providers: providers, sockets: map[chan struct{}]subscription{}}
+	b := &Bell{db: db, keys: make(map[string]*apiKey), pairing: rate.NewLimiter(2, 12), providers: providers, sockets: map[chan struct{}]subscription{},
+		accounts: map[string]*rate.Limiter{}, phones: map[string]*rate.Limiter{}}
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('devices') WHERE name='platform')").Scan(&b.legacyDeviceColumns); err != nil {
 		return nil, err
 	}
@@ -79,6 +83,17 @@ func (b *Bell) live(w http.ResponseWriter, r *http.Request, id string) {
 	var user string
 	if b.db.QueryRow("SELECT user_id FROM devices WHERE id=?", id).Scan(&user) != nil {
 		b.mu.Unlock()
+		return
+	}
+	open := 0
+	for _, s := range b.sockets {
+		if s.device == id {
+			open++
+		}
+	}
+	if open >= maxLive {
+		b.mu.Unlock()
+		conn.Close(websocket.StatusTryAgainLater, "too many live connections")
 		return
 	}
 	b.sockets[ch] = subscription{user: user, device: id}
@@ -138,8 +153,12 @@ type authenticated func(http.ResponseWriter, *http.Request, string)
 func (b *Bell) device(f authenticated) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var id string
-		if b.db.QueryRow("SELECT id FROM devices WHERE hash=?", hash(bearer(r))).Scan(&id) != nil {
+		if b.db.QueryRow("SELECT d.id FROM devices d JOIN users u ON u.id=d.user_id WHERE d.hash=?", hash(bearer(r))).Scan(&id) != nil {
 			fail(w, 401, "device authorization required")
+			return
+		}
+		if !b.allowPhone(id) {
+			fail(w, 429, "rate limited")
 			return
 		}
 		f(w, r, id)
@@ -155,7 +174,7 @@ func (b *Bell) authorized(f func(http.ResponseWriter, *http.Request, *apiKey)) h
 			fail(w, 401, "agent authorization required")
 			return
 		}
-		if !key.limit.Allow() {
+		if !key.limit.Allow() || !key.account.Allow() {
 			fail(w, 429, "rate limited")
 			return
 		}
@@ -222,7 +241,7 @@ func (b *Bell) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/me/devices", b.device(b.myDevices))
 	mux.HandleFunc("DELETE /v1/me/devices/{device}", b.device(b.myDevices))
 	mux.HandleFunc("GET /v1/keys", b.member(b.listKeys))
-	mux.HandleFunc("POST /v1/keys", b.member(b.createKey))
+	mux.HandleFunc("POST /v1/keys", b.device(b.createKey))
 	mux.HandleFunc("DELETE /v1/keys/{id}", b.member(b.revokeKey))
 	mux.HandleFunc("GET /v1/peer-groups", b.member(b.listGroups))
 	mux.HandleFunc("POST /v1/compose", b.member(b.compose))
@@ -234,14 +253,10 @@ func (b *Bell) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/codes", b.admin(b.createCode))
 	mux.HandleFunc("DELETE /v1/admin/codes/{id}", b.admin(b.revokeCode))
 	mux.HandleFunc("GET /v1/admin/keys", b.admin(b.member(b.listKeys)))
-	mux.HandleFunc("POST /v1/admin/keys", b.admin(b.member(b.createKey)))
+	mux.HandleFunc("POST /v1/admin/keys", b.admin(b.device(b.createKey)))
 	mux.HandleFunc("DELETE /v1/admin/keys/{id}", b.admin(b.member(b.revokeKey)))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("POST /v1/pair", func(w http.ResponseWriter, r *http.Request) {
-		if !b.pairing.Allow() {
-			fail(w, 429, "rate limited")
-			return
-		}
 		var p Pair
 		if !decode(r, &p) {
 			fail(w, 400, "invalid request")
@@ -249,6 +264,11 @@ func (b *Bell) Handler() http.Handler {
 		}
 		v, e := b.pair(p)
 		if e != nil {
+			// Count only failures, so junk requests cannot block a valid code.
+			if !b.pairing.Allow() {
+				fail(w, 429, "rate limited")
+				return
+			}
 			fail(w, 403, "invalid or expired pairing")
 			return
 		}
@@ -381,7 +401,7 @@ func (b *Bell) Handler() http.Handler {
 		}
 		defer tx.Rollback()
 		for _, msg := range a.IDs {
-			_, e = tx.Exec("UPDATE deliveries SET state=?,route=CASE WHEN route='' THEN 'sync' ELSE route END WHERE device=? AND msg=? AND state!='read'", a.State, id, msg)
+			_, e = tx.Exec("UPDATE deliveries SET state=?,route=CASE WHEN route='' THEN 'sync' ELSE route END WHERE device=? AND msg=? AND state NOT IN ('read','superseded')", a.State, id, msg)
 			if e != nil {
 				fail(w, 500, "receipt failed")
 				return
@@ -400,6 +420,10 @@ func (b *Bell) Handler() http.Handler {
 			return
 		}
 		out, e := b.sendTo(r.Context(), key, hash(bearer(r)), s)
+		if errors.Is(e, errFull) {
+			fail(w, 429, e.Error())
+			return
+		}
 		if e != nil {
 			fail(w, 400, "invalid message, unavailable inbox or conflicting key")
 			return

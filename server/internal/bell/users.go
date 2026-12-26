@@ -137,9 +137,11 @@ func (b *Bell) deleteUser(w http.ResponseWriter, r *http.Request) {
 		if s.user == user {
 			close(ch)
 			delete(b.sockets, ch)
+			delete(b.phones, s.device)
 		}
 	}
 	b.mu.Unlock()
+	delete(b.accounts, user)
 	w.WriteHeader(204)
 }
 

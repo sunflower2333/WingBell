@@ -74,22 +74,31 @@ func quotedPost(tx *sql.Tx, user string, id int64, thread, ref string, targets [
 	if err != nil {
 		return nil, err
 	}
+	sender := avatarRef(agent, channel)
+	if author != "" {
+		sender = avatarRef(agent, author)
+	}
 	if !own {
-		originalRef = avatarRef(agent, channel)
+		originalRef = sender
 	}
 	if group != thread || (thread == "" && ref != originalRef) {
 		return nil, errors.New("quote outside conversation")
 	}
+	// Quoting a targeted message must not broaden its audience, even after
+	// members change or a key is moved to another conversation.
+	for _, t := range targets {
+		if !own && t.Ref == sender {
+			continue
+		}
+		var ok bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM user_targets WHERE msg=?1 AND key_id=?2 AND ref=?3)
+ OR EXISTS(SELECT 1 FROM peer_targets WHERE msg=?1 AND ref=?3)
+ OR EXISTS(SELECT 1 FROM peer_delivery WHERE msg=?1 AND recipient_ref=?3)`, id, t.key, t.Ref).Scan(&ok); err != nil || !ok {
+			return nil, errors.New("quote audience mismatch")
+		}
+	}
 	if own {
 		author = "user"
-		// Quoting a targeted message must not broaden its audience, even after
-		// members change or a key is moved to another conversation.
-		for _, t := range targets {
-			var ok bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM user_targets WHERE msg=? AND key_id=? AND ref=?)", id, t.key, t.Ref).Scan(&ok); err != nil || !ok {
-				return nil, errors.New("quote audience mismatch")
-			}
-		}
 	} else if author == "" {
 		author = channel
 	}
@@ -205,9 +214,16 @@ func (b *Bell) compose(w http.ResponseWriter, r *http.Request, user string) {
 	}
 	stamp := now()
 	spec, _ := json.Marshal(post)
-	res, err := tx.Exec("INSERT INTO messages(agent,nonce,spec,created,expires) VALUES(?,?,?,?,?)", agent, input.Nonce, string(spec), stamp, stamp+post.TTL)
+	res, err := tx.Exec("INSERT INTO messages(agent,nonce,spec,created,expires,user_id,size) VALUES(?,?,?,?,?,?,?)", agent, input.Nonce, string(spec), stamp, stamp+post.TTL, user, len(spec))
 	if err == nil {
 		result.ID, err = res.LastInsertId()
+	}
+	if err == nil {
+		err = checkStorage(tx, user)
+	}
+	if errors.Is(err, errFull) {
+		fail(w, 429, err.Error())
+		return
 	}
 	if err == nil {
 		_, err = tx.Exec("INSERT INTO user_posts(msg,user_id,group_id,fingerprint) VALUES(?,?,?,?)", result.ID, user, input.Group, fingerprint)

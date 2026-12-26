@@ -42,7 +42,7 @@ internal fun Context.readImage(uri: Uri): Bitmap {
 private fun tag(a: Account, m: Row): String {
     val task = m.str("task_id")
     return if (task.isEmpty()) "${a.id}/message/${m.num("id")}"
-    else "${a.id}/task/${Uri.encode(m.str("channel").ifBlank { "general" })}/${Uri.encode(task)}"
+    else "${a.id}/task/${Uri.encode(m.thread())}/${Uri.encode(task)}"
 }
 
 class BellApplication : Application(), Device {

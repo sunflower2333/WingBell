@@ -143,8 +143,11 @@ internal fun SettingsList(inbox: Mailbox, s: Snapshot, go: (String) -> Unit, ale
 }
 
 @Composable
-internal fun Confirm(title: String, message: String, action: String, close: () -> Unit, destructive: Boolean = false, yes: () -> Unit) {
-    AlertDialog(close, title = { Text(title) }, text = { Text(message) },
+internal fun Confirm(
+    title: String, message: String, action: String, close: () -> Unit, destructive: Boolean = false,
+    extra: (@Composable () -> Unit)? = null, yes: () -> Unit
+) {
+    AlertDialog(close, title = { Text(title) }, text = { Column { Text(message); extra?.invoke() } },
         confirmButton = {
             Button(yes, colors = if (destructive) ButtonDefaults.buttonColors(palette.error, palette.onError) else ButtonDefaults.buttonColors()) {
                 Text(action)

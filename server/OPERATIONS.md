@@ -121,6 +121,8 @@ In **设置 → 配对设备**, scan the QR or enter the full URL and code manua
 
 Under **设置 → 我的设备**, every user can see their pairing count, identify the current device, and revoke another device. Each entry has a random pairing ID and a creation time. Pairings created before the migration have an unknown date. Optional labels are local to the viewing installation. The count includes every valid pairing, even after an uninstall or an offline local disconnect. No hardware identifier or presence tracking is required.
 
+Removing a device does not revoke the MCP keys it created. If the device was lost or stolen, select the option to revoke its keys in the same step. **设置 → MCP 密钥管理** marks keys whose device is no longer paired. Keys created before this version have no recorded device, so review those manually. The `revoke` command does not remove keys.
+
 In **设置 → 用户管理**, select a user to remove an old pairing or choose **替换设备**. Share the replacement QR only with that user. It expires in ten minutes. Successful redemption atomically revokes the original pairing and issues a new ID, keeping the count unchanged. Reissuing, cancelling or allowing a code to expire leaves the original pairing intact. Removing the target cancels its replacement code. For a lost device, revoke it immediately and issue a normal invitation later.
 
 To revoke a device from the command line, list devices first. Replace `DEVICE_ID` with the ID you intend to revoke.
@@ -141,7 +143,7 @@ For a standalone installation, run the appropriate command in a second terminal 
 
 ### Manage access in the app
 
-Administrators can create users under **设置 → 用户管理**. Select a user and tap **添加配对码** to generate a one-use invitation. The app renders the QR locally with the full paired URL (including any path prefix) and a code. Send a screenshot privately to the intended user. Each code expires after ten minutes. Administrators can reopen or revoke an unused code from the same user's page. Issue a separate code for each additional device. Deleting a user invalidates that user's codes, keys and device access. It cannot erase local history on a phone.
+Administrators can create users under **设置 → 用户管理**. Select a user and tap **添加配对码** to generate a one-use invitation. The app renders the QR locally with the full paired URL (including any path prefix) and a code. Send a screenshot privately to the intended user. Each code expires after ten minutes. Administrators can reopen or revoke an unused code from the same user's page. Issue a separate code for each additional device. Deleting a user invalidates that user's codes, keys and device access, and deletes that user's messages from the server. It cannot erase local history on a phone.
 
 Every paired user, including the administrator, manages personal keys under **设置 → MCP 密钥管理**. Save the one-time secret as `WINGBELL_API_KEY` in the agent environment. For the example base URL, connect to `https://push.example.com/mcp` with `Authorization: Bearer <client-key>`. Revocation blocks subsequent requests. The server derives the user from the paired device credential on `/v1/keys`. Only administrators may access `/v1/admin/users` and the nested invitation endpoints. The legacy `/v1/admin/keys` alias is limited to the administrator's own keys. Codes from `wingbell pair` without `--admin` and the legacy `/v1/admin/codes` endpoint create a separate ordinary account on redemption.
 
@@ -150,6 +152,8 @@ Every paired user, including the administrator, manages personal keys under **�
 Unpairing removes the device's delivery rows and replies. The message retains its highest confirmed receipt until it is purged, even if the only reader unpairs.
 
 All devices use `POST /v1/pair`. The app stores the returned device credential in secure storage. SQLite stores token digests. Optional server-side `WINGBELL_API_KEY` and `WINGBELL_AGENTS` belong to the administrator. Revocation persists in SQLite.
+
+Each user can hold up to 100 keys, 100 groups and 10,000 unexpired messages with 256 MiB of content. A send beyond the message limit returns an error until older messages expire. A key may make 2 requests per second, all keys of one user 10 and a device 20, with short bursts above that. A device can keep up to 16 live connections.
 
 The inbox opens even on unpaired devices. Disconnecting keeps cached messages readable locally and removes the device credential. After pairing again, open **设置 → 本机历史** for earlier inboxes. If you disconnected locally while offline, revoke the old device on the server as well.
 
