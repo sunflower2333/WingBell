@@ -3,6 +3,7 @@ package life.kancy.wingbell
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -24,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -32,6 +34,7 @@ import kotlinx.datetime.*
 import kotlinx.serialization.json.*
 import top.yukonga.miuix.kmp.blur.*
 import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.glass.glassPress
 import top.yukonga.miuix.kmp.material.GlassShape
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
@@ -336,21 +339,26 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
                     }
                 }
             }
-            // The list is reversed, so index zero is the newest message.
-            val away by remember { derivedStateOf { scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > with(density) { 100.dp.toPx() } } }
-            androidx.compose.animation.AnimatedVisibility(!pending && away && article == null && draft.reply == null && space == 0.dp,
-                Modifier.align(Alignment.BottomCenter).padding(bottom = bottomSpace + systemBottom + 12.dp),
-                enter = fadeIn(), exit = fadeOut()) {
-                FilledTonalButton({ scope.launch { scroll.animateScrollToItem(0) } }) {
-                    Icon(Glyph.ArrowDownward, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (search) UiText.lastResult else UiText.latest)
-                }
-            }
             if(space>0.dp) Row(Modifier.align(Alignment.BottomCenter).padding(bottom=bottomSpace+systemBottom)
                 .fillMaxWidth().height(space),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
                 if(status==UiText.refreshing) CircularProgressIndicator(Modifier.size(15.dp),strokeWidth=2.dp)
                 Text(status.ifEmpty {if(pull>=threshold)UiText.releaseRefresh else UiText.pullUp},Modifier.padding(horizontal=6.dp),fontSize=13.sp,maxLines=1)
+            }
+        }
+        // Sample the message layer without recording the floating button into its own backdrop.
+        if (!pending) {
+            val away by remember(scroll, density) {
+                val thresholdPx = with(density) { 100.dp.toPx() }
+                derivedStateOf { scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > thresholdPx }
+            }
+            AnimatedVisibility(
+                visible = away && article == null && draft.reply == null && space == 0.dp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomSpace + systemBottom + 12.dp),
+                enter = fadeIn(), exit = fadeOut()
+            ) {
+                JumpToLatest(if (LocalGlass.current) frame else null, if (search) UiText.lastResult else UiText.latest) {
+                    scope.launch { scroll.animateScrollToItem(0) }
+                }
             }
         }
         AnimatedVisibility(canSend, modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -374,6 +382,27 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
         }){Text(UiText.ok)}},dismissButton={TextButton({showDate=false;date=null}){Text(UiText.clear)}}) { DatePicker(picker) }
     }
     if(edit)GroupEditor(inbox,snapshot.mail.threads(),thread?.group,emptySet(),{edit=false}){edit=false;if(it.isBlank())back?.invoke()}
+}
+
+@Composable
+private fun JumpToLatest(backdrop: Backdrop?, label: String, onClick: () -> Unit) {
+    val presses = remember { MutableInteractionSource() }
+    Row(
+        Modifier.glassPress(presses)
+            .glassPanel(
+                backdrop, GlassShape(24.dp), shading = false,
+                material = GlassNavigationBarDefaults.material(), stroke = GlassNavigationBarDefaults.stroke(),
+                fallback = Modifier.clip(CircleShape).background(palette.surfaceContainerHigh)
+            )
+            .clip(CircleShape)
+            .clickable(presses, indication = null, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Glyph.ArrowDownward, null, Modifier.size(18.dp), tint = palette.onSurface)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = palette.onSurface, maxLines = 1)
+    }
 }
 
 @Composable

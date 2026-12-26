@@ -250,6 +250,29 @@ class ScreensTest {
     }
 
     @Test fun thread() { Ui().run { tap(200, 100); shot("thread"); close() } }
+    @Test fun jumpToLatestReturnsToTheSameMessage() {
+        val history = Mail(items = (90 downTo 65).map { id ->
+            message(id, "Build", "Build #$id", "Step $id completed.", ""","read":true""")
+        }, cursor = 90)
+        for (dark in listOf(false, true)) {
+            val ui = Ui(dark = dark, initialMail = history)
+            fun list(phase: String): List<Int> {
+                // Keep the simulated mouse from highlighting different cards on each frame.
+                ui.scene.sendPointerEvent(PointerEventType.Move, Offset(2f, 2f))
+                return ui.pixels("jump-$dark-$phase", 28, 70..730 step 5, 250..1480 step 5)
+            }
+            try {
+                ui.tap(180, 100)
+                val latest = list("latest")
+                ui.scene.sendPointerEvent(PointerEventType.Scroll, Offset(400f, 700f), scrollDelta = Offset(0f, -6f))
+                assertTrue(latest != list("away"), "Scrolling should show older messages")
+                ui.tap(200, 748)
+                assertTrue(latest == list("returned"), "Jump should restore the latest message and hide the button")
+            } finally {
+                ui.close()
+            }
+        }
+    }
     @Test fun wide() { Ui(width = 1100, height = 760).run { shot("wide"); tap(150, 100); shot("wide-thread"); close() } }
     @Test fun questionReply() {
         val ui = Ui()
