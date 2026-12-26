@@ -497,6 +497,8 @@ object UiText {
     val refreshFailed get() = local("Refresh failed. Try again.", "刷新失败，请重试", "重新整理失敗，請重試")
     fun selectedMessages(count: Int) = local("Selected · ${count}", "已选 ${count} 条", "已選 ${count} 則")
     val searchPending get() = local("Search pending messages", "搜索待回复消息", "搜尋待回覆訊息")
+    val searchSettings get() = local("Search settings", "搜索设置", "搜尋設定")
+    val noMatchingSettings get() = local("No matching settings", "没有找到匹配的设置", "找不到相符的設定")
     val searchChat get() = local("Search this chat", "搜索当前会话", "搜尋目前的對話")
     val noMatch get() = local("No matching messages", "没有找到匹配的消息", "找不到相符的訊息")
     val noPending get() = local("No pending replies", "暂无待回复的消息", "沒有待回覆的訊息")

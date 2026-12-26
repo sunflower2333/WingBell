@@ -336,7 +336,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
                         0 -> if(wide) detail(thread) else conversationList()
                         1 -> Messages(inbox,snapshot,null,needsReply,null,::remove,alert,
                             searchState = search, target = SearchTarget.Pending, onComposing = { composing = it })
-                        2 -> SettingsList(inbox,snapshot,{route=it},alert)
+                        2 -> SettingsList(inbox, snapshot, { route = it }, alert, search)
                     }
                 }
             }
@@ -351,9 +351,13 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
             val backdrop = rememberLayerBackdrop()
             val fog = if (device.glass) backdrop else null
             val dock: @Composable BoxScope.() -> Unit = {
-                val pending = !wide && pager.currentPage == 1
-                val dockTarget = if (pending) SearchTarget.Pending else SearchTarget.Inbox
-                val visible = !archived && selection.isEmpty() && search.active != dockTarget && !(pending && composing)
+                val dockTarget = when (pager.currentPage) {
+                    1 -> SearchTarget.Pending
+                    2 -> SearchTarget.Settings
+                    else -> SearchTarget.Inbox
+                }
+                val visible = !archived && selection.isEmpty() && search.active != dockTarget &&
+                    !(!wide && dockTarget == SearchTarget.Pending && composing)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = visible, modifier = Modifier.align(Alignment.BottomCenter),
                     enter = fadeIn(tween(165, 55)) + slideInVertically(tween(225)) { it / 3 },
@@ -361,7 +365,7 @@ internal fun Home(inbox: Mailbox, snapshot: Snapshot, firstLaunch: Boolean = fal
                 ) {
                     Box(Modifier.fillMaxWidth()) {
                         Dock(fog, pager.currentPage, needsReply.size, ::selectTab,
-                            { search.open(dockTarget) }, hasUpdate = inbox.releases.available != null)
+                            dockTarget.label, { search.open(dockTarget) }, hasUpdate = inbox.releases.available != null)
                     }
                 }
             }

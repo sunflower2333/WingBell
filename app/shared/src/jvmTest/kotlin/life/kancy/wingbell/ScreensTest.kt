@@ -159,6 +159,13 @@ class ScreensTest {
             scene.sendPointerEvent(PointerEventType.Release, at, timeMillis = clock / 1_000_000)
             settle(after).close()
         }
+        @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+        fun type(text: String) {
+            text.forEach { ch ->
+                val event = AwtKeyEvent(java.awt.Canvas(), AwtKeyEvent.KEY_TYPED, 0L, 0, AwtKeyEvent.VK_UNDEFINED, ch)
+                scene.sendKeyEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, ch.code, nativeEvent = event))
+            }
+        }
         fun close() { inbox.stop(); scene.close() }
     }
 
@@ -280,11 +287,10 @@ class ScreensTest {
     }
 
     @Test fun search() {
-        for (pending in listOf(false, true)) {
-            val ui = Ui(dark = pending)
+        for ((tab, name) in listOf("search", "pending-search", "settings-search").withIndex()) {
+            val ui = Ui(dark = tab == 1)
             try {
-                if (pending) ui.tap(165, 818)
-                val name = if (pending) "pending-search" else "search"
+                if (tab != 0) ui.tap(if (tab == 1) 165 else 260, 818)
                 val before = ui.toolbar("$name-before")
                 ui.tap(357, 818, after = 0)
                 val entering = ui.toolbar("$name-enter", 3)
@@ -300,7 +306,6 @@ class ScreensTest {
             }
         }
     }
-    @OptIn(androidx.compose.ui.InternalComposeUiApi::class) // Send a typed character into the test scene.
     @Test fun pendingSearchAnimatesEmptyStateAndFilteredResults() {
         for (empty in listOf(true, false)) {
             val ui = Ui(dark = !empty, initialMail = if (empty) Mail() else mail)
@@ -312,10 +317,7 @@ class ScreensTest {
                 ui.tap(165, 818)
                 val before = body("before")
                 ui.tap(357, 818, after = if (empty) 0 else 20)
-                if (!empty) {
-                    val event = AwtKeyEvent(java.awt.Canvas(), AwtKeyEvent.KEY_TYPED, 0L, 0, AwtKeyEvent.VK_UNDEFINED, 'z')
-                    ui.scene.sendKeyEvent(KeyEvent(Key.Z, KeyEventType.Unknown, 'z'.code, nativeEvent = event))
-                }
+                if (!empty) ui.type("z")
                 val entering = body("enter", 3)
                 val noMatch = body("no-match")
                 assertEquals(3, setOf(before, entering, noMatch).size, "Missing $name transition to no matches")
@@ -344,24 +346,49 @@ class ScreensTest {
         }
     }
 
-    @Test fun splitSearch() {
+    @Test fun settingsSearchFiltersAndClearsWithoutSearchingMessages() {
+        val ui = Ui()
+        fun rows(name: String) = ui.pixels("settings-filter-$name", 20, 32 until 740 step 5, 160 until 940 step 5)
+        try {
+            AppLanguage.restore(ui.inbox.device, "en")
+            ui.tap(260, 818)
+            ui.tap(357, 818)
+            val before = rows("before")
+            ui.type("mcp")
+            val keys = rows("keys")
+            ui.type("zzz")
+            val empty = rows("empty")
+            assertEquals(3, setOf(before, keys, empty).size, "Expected full settings, matching row and empty state")
+            ui.tap(360, 30)
+            assertEquals(before, rows("cleared"))
+            ui.type("MCP")
+            assertEquals(keys, rows("case"))
+            ui.tap(158, 130)
+            assertTrue(ui.gateway.calls.any { it.first == "GET /v1/keys" }, "Filtered key settings must be actionable")
+        } finally {
+            ui.close()
+        }
+    }
+
+    @Test fun splitSearchFollowsActiveTabFromOneDock() {
         val ui = Ui(width = 1100, height = 760, dark = true)
         try {
-            ui.tap(140, 717)
-            val before = ui.toolbar("split-pending")
             val chats = ui.toolbar("split-chats", left = true)
             ui.tap(342, 717)
-            val inbox = ui.toolbar("split-search", left = true)
-            assertTrue(inbox != chats)
-            ui.tap(1064, 30)
-            val pending = ui.toolbar("split-pending-search")
-            assertTrue(pending != before, "One tap should switch to pending search")
-            assertTrue(chats == ui.toolbar("split-chats-restored", left = true))
-            ui.tap(342, 717)
-            assertTrue(inbox == ui.toolbar("split-search-restored", left = true), "One tap should switch back to inbox search")
-            assertTrue(before == ui.toolbar("split-search-closed"))
+            assertTrue(chats != ui.toolbar("split-search", left = true))
             ui.tap(32, 30)
             assertTrue(chats == ui.toolbar("split-chats-closed", left = true))
+            for ((tab, x) in listOf("pending" to 140, "settings" to 245)) {
+                ui.tap(x, 717)
+                val before = ui.toolbar("split-$tab")
+                ui.tap(1064, 30)
+                assertTrue(before == ui.toolbar("split-$tab-corner"), "No second search button on $tab")
+                ui.tap(342, 717)
+                assertTrue(before != ui.toolbar("split-$tab-search"), "Search should open in $tab")
+                assertTrue(chats == ui.toolbar("split-$tab-left", left = true), "Chat list should stay put")
+                ui.tap(417, 30)
+                assertTrue(before == ui.toolbar("split-$tab-closed"))
+            }
         } finally {
             ui.close()
         }

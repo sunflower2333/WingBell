@@ -70,7 +70,16 @@ internal fun Row.matches(query: String, day: LocalDate?): Boolean {
         channel().contains(term, ignoreCase = true)
 }
 
-internal enum class SearchTarget { Inbox, Pending, Chat }
+internal enum class SearchTarget {
+    Inbox, Pending, Chat, Settings;
+
+    val label: String get() = when (this) {
+        Inbox -> UiText.searchAll
+        Pending -> UiText.searchPending
+        Chat -> UiText.searchChat
+        Settings -> UiText.searchSettings
+    }
+}
 
 private sealed interface MessageContent {
     class Results(val rows: List<Row>) : MessageContent
@@ -233,10 +242,10 @@ internal fun Messages(inbox:Mailbox, snapshot:Snapshot, thread:Thread?, messages
             selecting = selected.isNotEmpty(),
             inline = selected.isNotEmpty(),
             background = if (pending) androidx.compose.ui.graphics.SolidColor(pageColor) else conversationWash(),
-            search = if (!search && pending && split && selected.isEmpty() && article == null) ({ searchState.open(target) }) else null,
             field = if(article == null && search && selected.isEmpty()) {{
-                SearchBox(query,{query=it},::closeSearch,if(globalSearch)UiText.searchAll else if(pending)UiText.searchPending else UiText.searchChat,
-                    date?.toString(),if(messages.isEmpty()) null else ({showDate=true}),{date=null})
+                SearchBox(query, { query = it }, ::closeSearch, if (date == null) target.label else UiText.keyword) {
+                    DateFilter(date?.toString(), if (messages.isEmpty()) null else ({ showDate = true }), { date = null })
+                }
             }} else null
         ) { top ->
             Refreshable(inbox, pending && snapshot.linked && selected.isEmpty(), top, alert) {

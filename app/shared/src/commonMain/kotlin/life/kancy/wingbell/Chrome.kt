@@ -55,7 +55,7 @@ internal fun ConversationCanvas(content: @Composable BoxScope.() -> Unit) {
 
 @Composable
 internal fun BoxScope.Dock(
-    backdrop: Backdrop?, page: Int, count: Int, select: (Int) -> Unit, search: () -> Unit,
+    backdrop: Backdrop?, page: Int, count: Int, select: (Int) -> Unit, searchLabel: String, search: () -> Unit,
     hasUpdate: Boolean
 ) {
     val tabs = listOf(
@@ -77,7 +77,7 @@ internal fun BoxScope.Dock(
         indicatorPressedColor = palette.primary.copy(alpha = .28f),
         trailingAction = {
             GlassIconButton(search, backdrop = backdrop, size = 58.dp) {
-                Icon(Icons.Default.Search, UiText.searchAll, Modifier.size(27.dp), tint = palette.onSurface)
+                Icon(Icons.Default.Search, searchLabel, Modifier.size(27.dp), tint = palette.onSurface)
             }
         }
     )
@@ -268,7 +268,7 @@ internal fun BellLogo(size: Dp, modifier: Modifier = Modifier) {
 @Composable
 internal fun SearchBox(
     text: String, update: (String) -> Unit, close: () -> Unit,
-    hint: String, date: String?, pickDate: (() -> Unit)?, clearDate: () -> Unit
+    hint: String, trailing: (@Composable () -> Unit)? = null
 ) {
     val backdrop = LocalHeaderBackdrop.current
     val focus = remember { FocusRequester() }
@@ -292,19 +292,27 @@ internal fun SearchBox(
                 cursorBrush = SolidColor(palette.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 decorationBox = { field ->
-                    if (text.isEmpty()) Text(if (date == null) hint else UiText.keyword, color = palette.onSurfaceVariant,
+                    if (text.isEmpty()) Text(hint, color = palette.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
             )
-            if (date == null) IconButton({ pickDate?.invoke() }, enabled = pickDate != null) {
-                Icon(Glyph.CalendarMonthRounded, UiText.findByDate)
-            } else {
-                Text(date, Modifier.clip(CircleShape).background(palette.primary.copy(alpha = .10f))
-                    .clickable(enabled = pickDate != null) { pickDate?.invoke() }.padding(horizontal = 10.dp, vertical = 7.dp),
-                    color = palette.primary, style = MaterialTheme.typography.labelLarge)
-                IconButton(clearDate) { Icon(Icons.Default.Close, UiText.clearDate, Modifier.size(20.dp)) }
+            if (trailing != null) trailing()
+            else if (text.isNotEmpty()) IconButton({ update(""); focus.requestFocus() }) {
+                Icon(Icons.Default.Close, UiText.clear, Modifier.size(20.dp))
             }
         }
+    }
+}
+
+@Composable
+internal fun DateFilter(date: String?, pickDate: (() -> Unit)?, clearDate: () -> Unit) {
+    if (date == null) IconButton({ pickDate?.invoke() }, enabled = pickDate != null) {
+        Icon(Glyph.CalendarMonthRounded, UiText.findByDate)
+    } else {
+        Text(date, Modifier.clip(CircleShape).background(palette.primary.copy(alpha = .10f))
+            .clickable(enabled = pickDate != null) { pickDate?.invoke() }.padding(horizontal = 10.dp, vertical = 7.dp),
+            color = palette.primary, style = MaterialTheme.typography.labelLarge)
+        IconButton(clearDate) { Icon(Icons.Default.Close, UiText.clearDate, Modifier.size(20.dp)) }
     }
 }

@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package life.kancy.wingbell
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -10,6 +11,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -56,73 +59,138 @@ private fun Setting(
     }
 }
 
+// Register only rows available to this account and platform. Filter before drawing
+// section headers and dividers so results keep their normal actions and styling.
+private class SettingsSection(val title: String, private val query: String) {
+    val rows = mutableListOf<@Composable () -> Unit>()
+    private val showAll = query.isEmpty() || title.contains(query, ignoreCase = true)
+
+    fun item(
+        icon: ImageVector, label: String, detail: String = "", arrow: ImageVector? = Glyph.ChevronRight,
+        selectable: Boolean = false, keywords: String = "", extra: (@Composable () -> Unit)? = null,
+        action: (() -> Unit)? = null
+    ) {
+        if (!showAll && !label.contains(query, ignoreCase = true) && !detail.contains(query, ignoreCase = true) &&
+            !keywords.contains(query, ignoreCase = true)) return
+        val divider = rows.isNotEmpty()
+        rows.add { Setting(icon, label, detail, divider, arrow, selectable, extra, action) }
+    }
+}
+
 @Composable
-internal fun SettingsList(inbox: Mailbox, s: Snapshot, go: (String) -> Unit, alert: (String) -> Unit) {
+internal fun SettingsList(
+    inbox: Mailbox, s: Snapshot, go: (String) -> Unit, alert: (String) -> Unit,
+    search: SearchState = remember { SearchState() }
+) {
     val scope = rememberCoroutineScope()
     val device = inbox.device
     var confirm by remember { mutableStateOf(false) }
     var choosingLanguage by remember { mutableStateOf(false) }
     var localOnly by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(pageColor)) {
-        GlassPage(UiText.settings) { top ->
-            Column(Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize()
-                .verticalScroll(rememberScrollState()).navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = top + 12.dp, bottom = if (LocalSplit.current) 28.dp else 108.dp)) {
-                SettingsGroup(UiText.pairing) {
-                    Setting(Glyph.LinkRounded, if (s.account?.paired == true) UiText.pairAgain else UiText.pair,
-                        if (s.account?.paired == true) UiText.keepHistory else UiText.scanHint) { go("pair") }
-                    if (s.account?.paired == true) Setting(Glyph.LinkOff, UiText.unpair, divider = true, arrow = null) { confirm = true }
+    val searching = search.active == SearchTarget.Settings
+    var query by remember(searching, AppLanguage.current) { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    fun navigate(route: String) {
+        if (searching) focus.clearFocus()
+        go(route)
+    }
+    fun closeSearch() {
+        if (search.active != SearchTarget.Settings) return
+        focus.clearFocus()
+        search.close(SearchTarget.Settings)
+    }
+
+    val term = query.trim()
+    val sections = mutableListOf<SettingsSection>()
+    fun group(title: String, content: SettingsSection.() -> Unit) {
+        val section = SettingsSection(title, term).apply(content)
+        if (section.rows.isNotEmpty()) sections.add(section)
+    }
+    group(UiText.pairing) {
+        item(Glyph.LinkRounded, if (s.account?.paired == true) UiText.pairAgain else UiText.pair,
+            if (s.account?.paired == true) UiText.keepHistory else UiText.scanHint) { navigate("pair") }
+        if (s.account?.paired == true) item(Glyph.LinkOff, UiText.unpair, arrow = null) { confirm = true }
+    }
+    if (s.linked) {
+        group(UiText.access) {
+            item(Glyph.DevicesOutlined, UiText.myDevices, UiText.deviceHint) { navigate("devices") }
+            if (s.admin) item(Glyph.ManageAccountsOutlined, UiText.users, UiText.usersHint) { navigate("users") }
+            item(Glyph.KeyRounded, UiText.keys, UiText.myKeysHint) { navigate("keys") }
+        }
+    }
+    if (s.account?.paired == true) {
+        group(UiText.notifications) {
+            item(Glyph.NotificationsOutlined, if (device.notificationsAllowed()) UiText.allowed else UiText.denied, s.routes.joinToString(" → ") { it.uppercase() }.ifBlank {
+                if (device.platform == "android") UiText.receiving else UiText.noPush
+            }, arrow = null) { device.settings("details") }
+            if (device.platform == "android") {
+                item(Glyph.TrackChangesOutlined, UiText.liveUpdates, arrow = null) { device.settings("live") }
+                item(Glyph.QuickreplyOutlined, UiText.banners, arrow = null) { device.settings("replies") }
+            }
+            fun togglePrivacy(value: Boolean) {
+                scope.launch {
+                    try { inbox.configure(value) } catch (e: Exception) { alert(failureMessage(e)) }
                 }
-                if (s.linked) {
-                    SettingsGroup(UiText.access) {
-                        Setting(Glyph.DevicesOutlined, UiText.myDevices, UiText.deviceHint) { go("devices") }
-                        if (s.admin) Setting(Glyph.ManageAccountsOutlined, UiText.users, UiText.usersHint, true) { go("users") }
-                        Setting(Glyph.KeyRounded, UiText.keys, UiText.myKeysHint, true) { go("keys") }
-                    }
+            }
+            item(Glyph.VisibilityOffOutlined, UiText.privateMode, UiText.privateHint, arrow = null,
+                extra = { Switch(s.mail.private, ::togglePrivacy) }) { togglePrivacy(!s.mail.private) }
+            item(Glyph.Sync, UiText.checkPush, arrow = null) { device.enablePush() }
+            if (device.platform == "android") item(Glyph.BatterySaverOutlined, UiText.battery,
+                UiText.batteryHint, Glyph.OpenInNewRounded) { device.settings("battery") }
+        }
+        group(UiText.server) {
+            if (s.admin) item(Glyph.SystemUpdateAltRounded, UiText.serverUpdate, UiText.serverHint) { navigate("update") }
+            item(Glyph.DnsOutlined, s.account.url, s.account.id, selectable = true)
+            item(Glyph.HubOutlined, if (s.online) UiText.online else UiText.notOnline, if (s.revoked) UiText.revoked else "WebSocket · HTTPS")
+        }
+    }
+    val archives = s.account?.archives.orEmpty()
+    if (archives.isNotEmpty()) group(UiText.history) {
+        archives.forEach { record ->
+            val id = record.str("id")
+            item(Glyph.HistoryRounded, runCatching { Url(record.str("url")).host }.getOrDefault(record.str("url")),
+                id, arrow = null) { navigate("history/$id") }
+        }
+    }
+    group(UiText.app) {
+        val language = AppLanguage.selection?.displayName
+            ?: (UiText.systemLanguage + " · " + AppLanguage.current.displayName)
+        item(Glyph.Language, UiText.language, language, keywords = AppLanguage.entries.joinToString(" ") { it.displayName }) {
+            choosingLanguage = true
+        }
+        item(Glyph.InfoOutlineRounded, UiText.about,
+            keywords = "${UiText.checkUpdates} ${UiText.project} ${UiText.licenses} ${device.version}", extra = {
+            inbox.releases.available?.let { Badge(containerColor = palette.primary, contentColor = palette.onPrimary) { Text(UiText.newVersion, Modifier.padding(horizontal = 5.dp, vertical = 3.dp)) } }
+        }) { navigate("about") }
+    }
+
+    val normalScroll = rememberScrollState()
+    val resultsScroll = rememberScrollState()
+    LaunchedEffect(query, searching) { if (searching) resultsScroll.scrollTo(0) }
+    GlassPage(UiText.settings, field = if (searching) {{
+        SearchBox(query, { query = it }, ::closeSearch, UiText.searchSettings)
+    }} else null) { top ->
+        val distance = with(LocalDensity.current) { 12.dp.roundToPx() }
+        val bottom = if (LocalSplit.current || searching) 28.dp else 108.dp
+        AnimatedContent(
+            targetState = sections,
+            contentKey = { it.isEmpty() },
+            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp).fillMaxSize(),
+            transitionSpec = { searchMotion(targetState.isEmpty(), distance, horizontal = false) },
+            label = "Settings results"
+        ) { visible ->
+            if (visible.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
+                    Empty(UiText.noMatchingSettings, UiText.tryKeyword, Glyph.SearchOffRounded)
                 }
-                if (s.account?.paired == true) {
-                    SettingsGroup(UiText.notifications) {
-                        Setting(Glyph.NotificationsOutlined, if (device.notificationsAllowed()) UiText.allowed else UiText.denied, s.routes.joinToString(" → ") { it.uppercase() }.ifBlank {
-                            if (device.platform == "android") UiText.receiving else UiText.noPush
-                        }, arrow = null) { device.settings("details") }
-                        if (device.platform == "android") {
-                            Setting(Glyph.TrackChangesOutlined, UiText.liveUpdates, divider = true, arrow = null) { device.settings("live") }
-                            Setting(Glyph.QuickreplyOutlined, UiText.banners, divider = true, arrow = null) { device.settings("replies") }
+            } else {
+                Column(Modifier.fillMaxSize().verticalScroll(if (searching) resultsScroll else normalScroll)
+                    .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = top + 12.dp, bottom = bottom)) {
+                    visible.forEach { section ->
+                        key(section.title) {
+                            SettingsGroup(section.title) { section.rows.forEach { it() } }
                         }
-                        fun togglePrivacy(value: Boolean) {
-                            scope.launch {
-                                try { inbox.configure(value) } catch (e: Exception) { alert(failureMessage(e)) }
-                            }
-                        }
-                        Setting(Glyph.VisibilityOffOutlined, UiText.privateMode, UiText.privateHint, true, arrow = null,
-                            extra = { Switch(s.mail.private, ::togglePrivacy) }) { togglePrivacy(!s.mail.private) }
-                        Setting(Glyph.Sync, UiText.checkPush, divider = true, arrow = null) { device.enablePush() }
-                        if (device.platform == "android") Setting(Glyph.BatterySaverOutlined, UiText.battery,
-                            UiText.batteryHint, true, Glyph.OpenInNewRounded) { device.settings("battery") }
                     }
-                    SettingsGroup(UiText.server) {
-                        if (s.admin) Setting(Glyph.SystemUpdateAltRounded, UiText.serverUpdate, UiText.serverHint) { go("update") }
-                        Setting(Glyph.DnsOutlined, s.account.url, s.account.id, s.admin, selectable = true)
-                        Setting(Glyph.HubOutlined, if (s.online) UiText.online else UiText.notOnline, if (s.revoked) UiText.revoked else "WebSocket · HTTPS", true)
-                    }
-                }
-                val archives = s.account?.archives.orEmpty()
-                if (archives.isNotEmpty()) SettingsGroup(UiText.history) {
-                    archives.forEachIndexed { index, record ->
-                        val id = record.str("id")
-                        Setting(Glyph.HistoryRounded, runCatching { Url(record.str("url")).host }.getOrDefault(record.str("url")),
-                            id, index > 0, arrow = null) { go("history/$id") }
-                    }
-                }
-                SettingsGroup(UiText.app) {
-                    val language = AppLanguage.selection?.displayName
-                        ?: (UiText.systemLanguage + " · " + AppLanguage.current.displayName)
-                    Setting(Glyph.Language, UiText.language, language) {
-                        choosingLanguage = true
-                    }
-                    Setting(Glyph.InfoOutlineRounded, UiText.about, divider = true, extra = {
-                        inbox.releases.available?.let { Badge(containerColor = palette.primary, contentColor = palette.onPrimary) { Text(UiText.newVersion, Modifier.padding(horizontal = 5.dp, vertical = 3.dp)) } }
-                    }) { go("about") }
                 }
             }
         }
