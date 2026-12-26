@@ -36,9 +36,9 @@ class VersionTests(unittest.TestCase):
 
     def test_build_filters_and_retry(self):
         for path, published, expected in [
-            ("app/lib/main.dart", "v0.1.1", (True, False, False)),
+            ("app/shared/src/commonMain/kotlin/App.kt", "v0.1.1", (True, False, False)),
             ("server/main.go", "v0.1.1", (False, True, False)),
-            ("app/pubspec.yaml", "v0.1.1", (True, True, False)),
+            ("app/version.yaml", "v0.1.1", (True, True, False)),
             ("server/main.go", "v0.1.0", (True, True, True)),
         ]:
             stream = io.StringIO()
