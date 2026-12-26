@@ -1,0 +1,18 @@
+include:
+  - project.yml
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk.git
+    from: 12.0.0
+targets:
+  WingBell:
+    sources:
+      - path: build/GoogleService-Info.plist
+        buildPhase: resources
+    dependencies:
+      - package: Firebase
+        product: FirebaseMessaging
+    entitlements:
+      path: build/WingBell.entitlements
+      properties:
+        aps-environment: production
